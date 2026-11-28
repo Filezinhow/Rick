@@ -1,0 +1,1272 @@
+
+--[[
+    PRINCESINHAW HUB 💗
+    Roblox Studio - LocalScript
+    Projeto próprio / ambiente autorizado
+]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local PathfindingService = game:GetService("PathfindingService")
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- CONFIGURAÇÕES
+local DEFAULT_SPEED = 16
+local WALK_SPEED = DEFAULT_SPEED
+local MIN_SPEED = 16
+local MAX_SPEED = 24
+
+local DODGE_SCAN_DISTANCE = 150
+local DODGE_SIDE_DISTANCE = 60
+local DODGE_INTERVAL = 0.65
+local CIRCLE_RADIUS = 20
+local CENTER_RETURN_SPEED = 35
+
+-- PAUSA APÓS DERROTAR A FASE
+local DEFEAT_PAUSE_DURATION = 2
+local defeatPauseUntil = 0
+local trackedPhaseEnemies = {}
+
+local DISCORD_LINK = "https://discord.com/channels/@me/1572446867969806347"
+
+-- CORES
+local PINK = Color3.fromRGB(255, 25, 145)
+local LIGHT_PINK = Color3.fromRGB(255, 105, 190)
+local WHITE = Color3.fromRGB(255, 255, 255)
+local TEXT = Color3.fromRGB(255, 255, 255)
+local DARK = Color3.fromRGB(42, 12, 31)
+local PANEL = Color3.fromRGB(65, 18, 48)
+local MUTED = Color3.fromRGB(145, 105, 130)
+local BLACK = Color3.fromRGB(15, 8, 13)
+
+local circleCenter = nil
+local circleReady = false
+
+local states = {
+    PlayerESP = false,
+    NameESP = false,
+    DistanceESP = false,
+    HealthESP = false,
+    Noclip = false,
+    Speed = true,
+
+    EnemyFollow = true,
+    AutoWalk = true,
+    Spin = false,
+    SupremeDodge = false,
+    CircularDodge = false,
+
+    FPSBoost = false,
+    AFK = false,
+    Bypass = false,
+    Undetected = false
+}
+
+-- LIMPAR GUI ANTIGA
+for _, oldName in ipairs({
+    "PinkOuroHub",
+    "PrincesinhawHub",
+    "PrincesinhawIntro"
+}) do
+    local old = playerGui:FindFirstChild(oldName)
+    if old then
+        old:Destroy()
+    end
+end
+
+-- FUNÇÕES VISUAIS
+local function corner(object, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius)
+    c.Parent = object
+end
+
+local function stroke(object, color, thickness)
+    local s = Instance.new("UIStroke")
+    s.Color = color
+    s.Thickness = thickness
+    s.Parent = object
+end
+
+local function chrome(object)
+    local gradient = Instance.new("UIGradient")
+    gradient.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(110, 0, 60)),
+        ColorSequenceKeypoint.new(0.3, PINK),
+        ColorSequenceKeypoint.new(0.5, WHITE),
+        ColorSequenceKeypoint.new(0.7, LIGHT_PINK),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(110, 0, 60))
+    })
+    gradient.Rotation = 35
+    gradient.Parent = object
+end
+
+-- INTRODUÇÃO
+local intro = Instance.new("ScreenGui")
+intro.Name = "PrincesinhawIntro"
+intro.IgnoreGuiInset = true
+intro.ResetOnSpawn = false
+intro.DisplayOrder = 100
+intro.Parent = playerGui
+
+local introBackground = Instance.new("Frame")
+introBackground.Size = UDim2.fromScale(1, 1)
+introBackground.BackgroundColor3 = Color3.fromRGB(25, 5, 19)
+introBackground.BorderSizePixel = 0
+introBackground.Parent = intro
+
+local introGlow = Instance.new("Frame")
+introGlow.AnchorPoint = Vector2.new(0.5, 0.5)
+introGlow.Position = UDim2.fromScale(0.5, 0.5)
+introGlow.Size = UDim2.fromOffset(20, 20)
+introGlow.BackgroundColor3 = PINK
+introGlow.BackgroundTransparency = 0.2
+introGlow.Parent = introBackground
+corner(introGlow, 100)
+
+local introGlowStroke = Instance.new("UIStroke")
+introGlowStroke.Color = LIGHT_PINK
+introGlowStroke.Thickness = 4
+introGlowStroke.Parent = introGlow
+
+local function introText(text, position, size, color, font)
+    local label = Instance.new("TextLabel")
+    label.AnchorPoint = Vector2.new(0.5, 0.5)
+    label.Position = UDim2.fromScale(0.5, position)
+    label.Size = UDim2.new(0.9, 0, 0, size)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.TextColor3 = color
+    label.TextTransparency = 1
+    label.Font = font
+    label.TextScaled = true
+    label.Parent = introBackground
+    return label
+end
+
+local introTitle = introText(
+    "💗 PRINCESINHAW HUB 💗",
+    0.43, 60, WHITE, Enum.Font.GothamBlack
+)
+
+introTitle.TextStrokeColor3 = PINK
+introTitle.TextStrokeTransparency = 0.2
+
+local introSubtitle = introText(
+    "Lady Arya e Biazinhaw",
+    0.54, 42, LIGHT_PINK, Enum.Font.GothamBold
+)
+
+local introBest = introText(
+    "✨ BEST FRIENDS ✨",
+    0.62, 35, WHITE, Enum.Font.GothamBlack
+)
+
+TweenService:Create(introGlow, TweenInfo.new(0.8, Enum.EasingStyle.Back), {
+    Size = UDim2.fromOffset(430, 430),
+    BackgroundTransparency = 0.88
+}):Play()
+
+task.wait(0.15)
+
+for _, label in ipairs({introTitle, introSubtitle, introBest}) do
+    TweenService:Create(label, TweenInfo.new(0.45), {
+        TextTransparency = 0
+    }):Play()
+end
+
+task.wait(3.9)
+
+TweenService:Create(introBackground, TweenInfo.new(0.45), {
+    BackgroundTransparency = 1
+}):Play()
+
+for _, item in ipairs(introBackground:GetDescendants()) do
+    if item:IsA("TextLabel") then
+        TweenService:Create(item, TweenInfo.new(0.45), {
+            TextTransparency = 1
+        }):Play()
+    elseif item:IsA("Frame") then
+        TweenService:Create(item, TweenInfo.new(0.45), {
+            BackgroundTransparency = 1
+        }):Play()
+    end
+end
+
+task.wait(0.55)
+intro:Destroy()
+
+-- GUI PRINCIPAL
+local gui = Instance.new("ScreenGui")
+gui.Name = "PrincesinhawHub"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(360, 490)
+main.Position = UDim2.new(0.5, -180, 0.5, -245)
+main.BackgroundColor3 = DARK
+main.BorderSizePixel = 0
+main.ClipsDescendants = true
+main.Parent = gui
+corner(main, 14)
+stroke(main, PINK, 2.5)
+
+-- CABEÇALHO
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 55)
+header.BackgroundColor3 = PINK
+header.BorderSizePixel = 0
+header.ZIndex = 2
+header.Parent = main
+corner(header, 14)
+chrome(header)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -145, 1, 0)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.Text = "💗 PRINCESINHAW HUB"
+title.TextColor3 = WHITE
+title.TextStrokeColor3 = BLACK
+title.TextStrokeTransparency = 0.5
+title.TextSize = 16
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.ZIndex = 3
+title.Parent = header
+
+local function headerButton(text, x)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(30, 30)
+    b.Position = UDim2.new(1, x, 0, 12)
+    b.Text = text
+    b.TextColor3 = WHITE
+    b.TextSize = 18
+    b.Font = Enum.Font.GothamBold
+    b.BackgroundColor3 = DARK
+    b.BorderSizePixel = 0
+    b.ZIndex = 4
+    b.Parent = header
+    corner(b, 8)
+    return b
+end
+
+local smallerButton = headerButton("−", -112)
+local biggerButton = headerButton("+", -76)
+local minimize = headerButton("—", -40)
+
+-- ARRASTAR
+local dragging = false
+local dragStart
+local startPos
+
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if dragging and (
+        input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch
+    ) then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(
+            startPos.X.Scale,
+            startPos.X.Offset + delta.X,
+            startPos.Y.Scale,
+            startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+-- TAMANHO E MINIMIZAR
+local panelWidth = 360
+local panelHeight = 490
+local minimized = false
+local sidebar
+local content
+
+local function resizePanel(change)
+    if minimized then return end
+    panelWidth = math.clamp(panelWidth + change, 300, 500)
+    panelHeight = math.clamp(panelHeight + change, 390, 650)
+    main.Size = UDim2.fromOffset(panelWidth, panelHeight)
+end
+
+biggerButton.MouseButton1Click:Connect(function()
+    resizePanel(25)
+end)
+
+smallerButton.MouseButton1Click:Connect(function()
+    resizePanel(-25)
+end)
+
+sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, 105, 1, -70)
+sidebar.Position = UDim2.fromOffset(10, 63)
+sidebar.BackgroundColor3 = PANEL
+sidebar.BorderSizePixel = 0
+sidebar.ZIndex = 2
+sidebar.Parent = main
+corner(sidebar, 10)
+stroke(sidebar, PINK, 1)
+
+content = Instance.new("Frame")
+content.Size = UDim2.new(1, -130, 1, -75)
+content.Position = UDim2.fromOffset(120, 65)
+content.BackgroundTransparency = 1
+content.ZIndex = 2
+content.Parent = main
+
+minimize.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    sidebar.Visible = not minimized
+    content.Visible = not minimized
+
+    if minimized then
+        main.Size = UDim2.fromOffset(panelWidth, 55)
+        minimize.Text = "+"
+        biggerButton.Visible = false
+        smallerButton.Visible = false
+    else
+        main.Size = UDim2.fromOffset(panelWidth, panelHeight)
+        minimize.Text = "—"
+        biggerButton.Visible = true
+        smallerButton.Visible = true
+    end
+end)
+
+-- PÁGINAS
+local pages = {}
+local buttons = {}
+
+local function createPage(name)
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name
+    page.Size = UDim2.fromScale(1, 1)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 4
+    page.ScrollBarImageColor3 = PINK
+    page.Visible = false
+    page.CanvasSize = UDim2.new(0, 0, 0, 0)
+    page.ZIndex = 2
+    page.Parent = content
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 9)
+    layout.Parent = page
+
+    layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        page.CanvasSize = UDim2.new(
+            0, 0, 0, layout.AbsoluteContentSize.Y + 10
+        )
+    end)
+
+    pages[name] = page
+    return page
+end
+
+-- ESP
+local function clearESP(character)
+    if not character then return end
+
+    local highlight = character:FindFirstChild("PinkOuroHighlight")
+    if highlight then highlight:Destroy() end
+
+    local head = character:FindFirstChild("Head")
+    if head then
+        local tag = head:FindFirstChild("PinkOuroInfo")
+        if tag then tag:Destroy() end
+    end
+end
+
+local function updateESP(target)
+    if target == player then return end
+
+    local character = target.Character
+    if not character then return end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local head = character:FindFirstChild("Head")
+    local root = character:FindFirstChild("HumanoidRootPart")
+
+    if not humanoid or not head or not root or humanoid.Health <= 0 then
+        clearESP(character)
+        return
+    end
+
+    if states.PlayerESP then
+        local highlight = character:FindFirstChild("PinkOuroHighlight")
+        if not highlight then
+            highlight = Instance.new("Highlight")
+            highlight.Name = "PinkOuroHighlight"
+            highlight.Parent = character
+        end
+
+        highlight.Adornee = character
+        highlight.FillColor = PINK
+        highlight.OutlineColor = WHITE
+        highlight.FillTransparency = 0.65
+    else
+        local highlight = character:FindFirstChild("PinkOuroHighlight")
+        if highlight then highlight:Destroy() end
+    end
+
+    local showInfo =
+        states.NameESP or states.DistanceESP or states.HealthESP
+
+    if not showInfo then
+        local tag = head:FindFirstChild("PinkOuroInfo")
+        if tag then tag:Destroy() end
+        return
+    end
+
+    local tag = head:FindFirstChild("PinkOuroInfo")
+
+    if not tag then
+        tag = Instance.new("BillboardGui")
+        tag.Name = "PinkOuroInfo"
+        tag.Size = UDim2.fromOffset(200, 65)
+        tag.StudsOffset = Vector3.new(0, 3, 0)
+        tag.AlwaysOnTop = true
+        tag.Parent = head
+
+        local label = Instance.new("TextLabel")
+        label.Name = "Text"
+        label.Size = UDim2.fromScale(1, 1)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = WHITE
+        label.TextStrokeColor3 = BLACK
+        label.TextStrokeTransparency = 0
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 13
+        label.TextWrapped = true
+        label.Parent = tag
+    end
+
+    local info = {}
+
+    if states.NameESP then
+        table.insert(info, target.DisplayName)
+    end
+
+    if states.DistanceESP then
+        local myChar = player.Character
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+
+        if myRoot then
+            local distance = math.floor(
+                (myRoot.Position - root.Position).Magnitude
+            )
+            table.insert(info, distance .. " studs")
+        end
+    end
+
+    if states.HealthESP then
+        table.insert(
+            info,
+            "HP: " .. math.floor(humanoid.Health) ..
+            "/" .. math.floor(humanoid.MaxHealth)
+        )
+    end
+
+    tag.Text.Text = table.concat(info, "\n")
+end
+
+-- BOTÕES ON/OFF
+local function refreshButton(name)
+    local status = buttons[name]
+    if not status then return end
+
+    status.Text = states[name] and "ON" or "OFF"
+    status.BackgroundColor3 = states[name] and PINK or MUTED
+end
+
+local function createToggle(page, name, description)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(1, -8, 0, 48)
+    button.BackgroundColor3 = PANEL
+    button.Text = ""
+    button.BorderSizePixel = 0
+    button.ZIndex = 3
+    button.Parent = page
+    corner(button, 9)
+    stroke(button, Color3.fromRGB(180, 55, 125), 1)
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -75, 1, 0)
+    label.Position = UDim2.fromOffset(10, 0)
+    label.BackgroundTransparency = 1
+    label.Text = description
+    label.TextColor3 = TEXT
+    label.TextSize = 12
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextWrapped = true
+    label.ZIndex = 4
+    label.Parent = button
+
+    local status = Instance.new("TextLabel")
+    status.Size = UDim2.fromOffset(48, 25)
+    status.Position = UDim2.new(1, -55, 0.5, -12)
+    status.BackgroundColor3 = states[name] and PINK or MUTED
+    status.Text = states[name] and "ON" or "OFF"
+    status.TextColor3 = WHITE
+    status.Font = Enum.Font.GothamBold
+    status.TextSize = 11
+    status.ZIndex = 4
+    status.Parent = button
+    corner(status, 7)
+
+    buttons[name] = status
+
+    button.MouseButton1Click:Connect(function()
+        states[name] = not states[name]
+        refreshButton(name)
+
+        if name == "FPSBoost" then
+            Lighting.GlobalShadows = not states.FPSBoost
+        end
+
+        if name == "CircularDodge" then
+            circleCenter = nil
+            circleReady = false
+
+            if states.CircularDodge then
+                states.SupremeDodge = false
+                refreshButton("SupremeDodge")
+            end
+
+        elseif name == "SupremeDodge" and states.SupremeDodge then
+            states.CircularDodge = false
+            circleCenter = nil
+            circleReady = false
+            refreshButton("CircularDodge")
+        end
+    end)
+end
+
+-- BOTÃO DECORATIVO ON/OFF
+local function createDecorativeToggle(page, name, caption)
+    createToggle(page, name, caption)
+end
+
+-- BOTÃO NORMAL
+local function createDecorativeButton(page, caption, callback)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(1, -8, 0, 44)
+    button.BackgroundColor3 = PANEL
+    button.Text = caption
+    button.TextColor3 = WHITE
+    button.TextSize = 12
+    button.Font = Enum.Font.GothamBold
+    button.BorderSizePixel = 0
+    button.ZIndex = 3
+    button.Parent = page
+    corner(button, 9)
+    stroke(button, PINK, 1)
+
+    button.MouseButton1Click:Connect(callback)
+    return button
+end
+
+-- ABAS
+local playerPage = createPage("PLAYER")
+local combatPage = createPage("COMBAT")
+local miscPage = createPage("MISC")
+
+createToggle(playerPage, "PlayerESP", "Player ESP")
+createToggle(playerPage, "NameESP", "Name ESP")
+createToggle(playerPage, "DistanceESP", "Distance ESP")
+createToggle(playerPage, "HealthESP", "Health ESP")
+createToggle(playerPage, "Noclip", "Noclip")
+createToggle(playerPage, "Speed", "Speed ajustável")
+
+-- CONTROLE DE VELOCIDADE
+local speedPanel = Instance.new("Frame")
+speedPanel.Size = UDim2.new(1, -8, 0, 66)
+speedPanel.BackgroundColor3 = PANEL
+speedPanel.BorderSizePixel = 0
+speedPanel.ZIndex = 3
+speedPanel.Parent = playerPage
+corner(speedPanel, 9)
+stroke(speedPanel, PINK, 1)
+
+local speedTitle = Instance.new("TextLabel")
+speedTitle.Size = UDim2.new(1, -12, 0, 24)
+speedTitle.Position = UDim2.fromOffset(8, 2)
+speedTitle.BackgroundTransparency = 1
+speedTitle.Text = "VELOCIDADE: 16 - 24"
+speedTitle.TextColor3 = WHITE
+speedTitle.TextSize = 11
+speedTitle.Font = Enum.Font.GothamBold
+speedTitle.TextXAlignment = Enum.TextXAlignment.Left
+speedTitle.ZIndex = 4
+speedTitle.Parent = speedPanel
+
+local speedValue = Instance.new("TextLabel")
+speedValue.Size = UDim2.fromOffset(65, 28)
+speedValue.Position = UDim2.new(0.5, -32, 0, 30)
+speedValue.BackgroundColor3 = DARK
+speedValue.Text = tostring(WALK_SPEED)
+speedValue.TextColor3 = LIGHT_PINK
+speedValue.TextSize = 14
+speedValue.Font = Enum.Font.GothamBlack
+speedValue.ZIndex = 4
+speedValue.Parent = speedPanel
+corner(speedValue, 7)
+
+local function speedButton(text, x)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(42, 28)
+    b.Position = UDim2.new(0.5, x, 0, 30)
+    b.BackgroundColor3 = PINK
+    b.Text = text
+    b.TextColor3 = WHITE
+    b.TextSize = 16
+    b.Font = Enum.Font.GothamBlack
+    b.ZIndex = 4
+    b.Parent = speedPanel
+    corner(b, 7)
+    return b
+end
+
+local speedMinus = speedButton("−", -83)
+local speedPlus = speedButton("+", 41)
+
+local function changeSpeed(amount)
+    WALK_SPEED = math.clamp(WALK_SPEED + amount, MIN_SPEED, MAX_SPEED)
+    speedValue.Text = tostring(WALK_SPEED)
+
+    if not states.Speed then
+        states.Speed = true
+        refreshButton("Speed")
+    end
+end
+
+speedMinus.MouseButton1Click:Connect(function()
+    changeSpeed(-1)
+end)
+
+speedPlus.MouseButton1Click:Connect(function()
+    changeSpeed(1)
+end)
+
+createToggle(combatPage, "EnemyFollow", "Perseguir inimigos")
+createToggle(combatPage, "AutoWalk", "Avançar fases")
+createToggle(combatPage, "Spin", "Girar personagem")
+createToggle(combatPage, "SupremeDodge", "👑 ESQUIVA SUPREMA LATERAL")
+createToggle(combatPage, "CircularDodge", "🌀 ESQUIVA CIRCULAR")
+
+local circularWarning = Instance.new("TextLabel")
+circularWarning.Name = "CircularDodgeWarning"
+circularWarning.Size = UDim2.new(1, -8, 0, 34)
+circularWarning.BackgroundTransparency = 1
+circularWarning.Text = "👑 ATIVE APENAS NO BOSS"
+circularWarning.TextColor3 = Color3.fromRGB(255, 190, 90)
+circularWarning.TextSize = 11
+circularWarning.Font = Enum.Font.GothamBold
+circularWarning.TextWrapped = true
+circularWarning.TextXAlignment = Enum.TextXAlignment.Left
+circularWarning.ZIndex = 3
+circularWarning.Parent = combatPage
+
+local dodgeWarning = Instance.new("TextLabel")
+dodgeWarning.Size = UDim2.new(1, -8, 0, 30)
+dodgeWarning.BackgroundTransparency = 1
+dodgeWarning.Text = "⚠ Desligue a outra esquiva para usar esta"
+dodgeWarning.TextColor3 = Color3.fromRGB(255, 190, 90)
+dodgeWarning.TextSize = 10
+dodgeWarning.Font = Enum.Font.GothamBold
+dodgeWarning.TextWrapped = true
+dodgeWarning.TextXAlignment = Enum.TextXAlignment.Left
+dodgeWarning.ZIndex = 3
+dodgeWarning.Parent = combatPage
+
+createToggle(miscPage, "FPSBoost", "FPS Boost")
+createToggle(miscPage, "AFK", "💤 AFK - Pausar movimentação")
+createDecorativeToggle(miscPage, "Bypass", "🔒 Bypass - Visual ON/OFF")
+createDecorativeToggle(miscPage, "Undetected", "👻 Undetected - Visual ON/OFF")
+
+createDecorativeButton(miscPage, "💾 SALVAR CONFIGURAÇÃO", function()
+    -- Botão decorativo, sem salvar dados.
+end)
+
+-- JANELA DO DISCORD
+local discordWindow = Instance.new("Frame")
+discordWindow.Name = "DiscordCopyWindow"
+discordWindow.Size = UDim2.fromOffset(300, 145)
+discordWindow.Position = UDim2.new(0.5, -150, 0.5, -72)
+discordWindow.BackgroundColor3 = DARK
+discordWindow.BorderSizePixel = 0
+discordWindow.Visible = false
+discordWindow.ZIndex = 20
+discordWindow.Parent = gui
+corner(discordWindow, 12)
+stroke(discordWindow, PINK, 2)
+
+local discordTitle = Instance.new("TextLabel")
+discordTitle.Size = UDim2.new(1, -20, 0, 30)
+discordTitle.Position = UDim2.fromOffset(10, 5)
+discordTitle.BackgroundTransparency = 1
+discordTitle.Text = "💗 LINK DO DISCORD"
+discordTitle.TextColor3 = WHITE
+discordTitle.TextSize = 14
+discordTitle.Font = Enum.Font.GothamBold
+discordTitle.ZIndex = 21
+discordTitle.Parent = discordWindow
+
+local discordBox = Instance.new("TextBox")
+discordBox.Size = UDim2.new(1, -20, 0, 38)
+discordBox.Position = UDim2.fromOffset(10, 42)
+discordBox.BackgroundColor3 = PANEL
+discordBox.Text = DISCORD_LINK
+discordBox.TextColor3 = WHITE
+discordBox.TextSize = 10
+discordBox.Font = Enum.Font.Gotham
+discordBox.ClearTextOnFocus = false
+discordBox.TextEditable = true
+discordBox.TextXAlignment = Enum.TextXAlignment.Center
+discordBox.ZIndex = 21
+discordBox.Parent = discordWindow
+corner(discordBox, 7)
+
+local discordClose = Instance.new("TextButton")
+discordClose.Size = UDim2.fromOffset(130, 32)
+discordClose.Position = UDim2.new(0.5, -65, 1, -42)
+discordClose.BackgroundColor3 = PINK
+discordClose.Text = "FECHAR"
+discordClose.TextColor3 = WHITE
+discordClose.TextSize = 12
+discordClose.Font = Enum.Font.GothamBold
+discordClose.ZIndex = 21
+discordClose.Parent = discordWindow
+corner(discordClose, 7)
+
+discordClose.MouseButton1Click:Connect(function()
+    discordWindow.Visible = false
+end)
+
+createDecorativeButton(miscPage, "💗 MEU DISCORD - COPIAR LINK", function()
+    discordWindow.Visible = true
+    discordBox:CaptureFocus()
+    discordBox.CursorPosition = #DISCORD_LINK + 1
+
+    pcall(function()
+        GuiService:OpenBrowserWindow(DISCORD_LINK)
+    end)
+end)
+
+-- ABAS LATERAIS
+local function createTab(name, emoji, position)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(1, -10, 0, 43)
+    button.Position = UDim2.fromOffset(5, position)
+    button.BackgroundColor3 = DARK
+    button.Text = emoji .. " " .. name
+    button.TextColor3 = WHITE
+    button.TextSize = 12
+    button.Font = Enum.Font.GothamBold
+    button.BorderSizePixel = 0
+    button.ZIndex = 3
+    button.Parent = sidebar
+    corner(button, 8)
+    stroke(button, PINK, 1)
+
+    button.MouseButton1Click:Connect(function()
+        for _, page in pairs(pages) do
+            page.Visible = false
+        end
+
+        for _, tab in ipairs(sidebar:GetChildren()) do
+            if tab:IsA("TextButton") then
+                tab.BackgroundColor3 = DARK
+            end
+        end
+
+        pages[name].Visible = true
+        button.BackgroundColor3 = PINK
+    end)
+end
+
+createTab("PLAYER", "👁️", 8)
+createTab("COMBAT", "⚔️", 58)
+createTab("MISC", "⚙️", 108)
+
+pages.PLAYER.Visible = true
+
+local firstTab = sidebar:FindFirstChildOfClass("TextButton")
+if firstTab then
+    firstTab.BackgroundColor3 = PINK
+end
+
+-- ATUALIZAÇÃO ESP
+task.spawn(function()
+    while gui.Parent do
+        if states.PlayerESP or states.NameESP
+        or states.DistanceESP or states.HealthESP then
+            for _, target in ipairs(Players:GetPlayers()) do
+                updateESP(target)
+            end
+        else
+            for _, target in ipairs(Players:GetPlayers()) do
+                if target.Character then
+                    clearESP(target.Character)
+                end
+            end
+        end
+
+        task.wait(0.25)
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(target)
+    if target.Character then
+        clearESP(target.Character)
+    end
+end)
+
+-- ENCONTRAR INIMIGOS
+local function getAllEnemies(root)
+    local enemies = {}
+    local nearest = nil
+    local shortestDistance = math.huge
+
+    for _, enemy in ipairs(CollectionService:GetTagged("Enemy")) do
+        if enemy:IsA("Model") then
+            local enemyRoot = enemy:FindFirstChild("HumanoidRootPart")
+            local enemyHumanoid = enemy:FindFirstChildOfClass("Humanoid")
+
+            if enemyRoot and enemyHumanoid and enemyHumanoid.Health > 0 then
+                local distance = (root.Position - enemyRoot.Position).Magnitude
+
+                if distance <= DODGE_SCAN_DISTANCE then
+                    table.insert(enemies, {
+                        model = enemy,
+                        root = enemyRoot,
+                        distance = distance
+                    })
+
+                    if distance < shortestDistance then
+                        shortestDistance = distance
+                        nearest = enemy
+                    end
+                end
+            end
+        end
+    end
+
+    return enemies, nearest, shortestDistance
+end
+
+-- DIREÇÃO DA FASE
+local forwardDirection = nil
+local currentCharacter = nil
+local laneOrigin = nil
+
+local function captureStageDirection(character)
+    local root = character:WaitForChild("HumanoidRootPart", 10)
+    if not root then return end
+
+    local look = root.CFrame.LookVector
+    local flat = Vector3.new(look.X, 0, look.Z)
+
+    if flat.Magnitude > 0.01 then
+        forwardDirection = flat.Unit
+    else
+        forwardDirection = Vector3.new(0, 0, -1)
+    end
+
+    laneOrigin = root.Position
+    currentCharacter = character
+    circleCenter = nil
+    circleReady = false
+
+    print("💗 Centro da trajetória registrado")
+end
+
+player.CharacterAdded:Connect(function(character)
+    task.spawn(function()
+        captureStageDirection(character)
+    end)
+end)
+
+if player.Character then
+    task.spawn(function()
+        captureStageDirection(player.Character)
+    end)
+end
+
+local function getForwardDirection()
+    return forwardDirection or Vector3.new(0, 0, -1)
+end
+
+-- CENTRO DA LINHA DE AVANÇO
+local function getCenterPosition(root, forwardDistance)
+    local forward = getForwardDirection()
+    local right = Vector3.new(-forward.Z, 0, forward.X)
+    local origin = laneOrigin or root.Position
+    local relative = root.Position - origin
+    local lateralOffset = relative:Dot(right)
+
+    return root.Position
+        - right * lateralOffset
+        + forward * (forwardDistance or 0)
+end
+
+-- ESQUIVA LATERAL SUPREMA - DISTÂNCIA AUMENTADA
+local dodgeSide = 1
+local lastDodgeTime = 0
+
+local function supremeDodge(humanoid, root, enemies)
+    local now = os.clock()
+
+    if now - lastDodgeTime < DODGE_INTERVAL then
+        return
+    end
+
+    lastDodgeTime = now
+    dodgeSide = -dodgeSide
+
+    local forward = getForwardDirection()
+    local right = Vector3.new(-forward.Z, 0, forward.X)
+
+    local nearestDistance = math.huge
+
+    for _, data in ipairs(enemies) do
+        if data.root and data.root.Parent then
+            local distance =
+                (root.Position - data.root.Position).Magnitude
+
+            nearestDistance = math.min(nearestDistance, distance)
+        end
+    end
+
+    local sideDistance = DODGE_SIDE_DISTANCE
+
+    if nearestDistance < 10 then
+        sideDistance = 90
+        humanoid.Jump = true
+    elseif nearestDistance < 20 then
+        sideDistance = 75
+    end
+
+    local destination =
+        root.Position + right * dodgeSide * sideDistance
+
+    humanoid:MoveTo(destination)
+end
+
+-- ESQUIVA CIRCULAR
+local function circularDodge(humanoid, root)
+    if not circleCenter then
+        circleCenter = getCenterPosition(root, 0)
+        circleReady = false
+    end
+
+    local difference = circleCenter - root.Position
+    difference = Vector3.new(difference.X, 0, difference.Z)
+
+    -- PRIMEIRO: CAMINHAR ATÉ O CENTRO DA FASE
+    if not circleReady then
+        if difference.Magnitude > 2.5 then
+            humanoid:Move(difference.Unit, false)
+            return
+        end
+
+        circleReady = true
+        humanoid:Move(Vector3.zero, false)
+        return
+    end
+
+    -- SEGUNDO: CIRCULAR AO REDOR DO CENTRO
+    local offset = root.Position - circleCenter
+    offset = Vector3.new(offset.X, 0, offset.Z)
+
+    local radius = offset.Magnitude
+    local forward = getForwardDirection()
+    local right = Vector3.new(-forward.Z, 0, forward.X)
+
+    local radial
+    if radius > 0.05 then
+        radial = offset.Unit
+    else
+        radial = right
+    end
+
+    local tangent = Vector3.new(-radial.Z, 0, radial.X)
+
+    local radialCorrection = math.clamp(
+        (CIRCLE_RADIUS - radius) * 0.10,
+        -0.8,
+        0.8
+    )
+
+    local movement = tangent + radial * radialCorrection
+
+    if movement.Magnitude > 0.01 then
+        humanoid:Move(movement.Unit, false)
+    else
+        humanoid:Move(tangent, false)
+    end
+end
+
+-- MOVIMENTO CIRCULAR CONTÍNUO
+RunService:BindToRenderStep(
+    "PrincesinhawCircularMove",
+    Enum.RenderPriority.Last.Value,
+    function()
+        if not states.CircularDodge or states.AFK then
+            return
+        end
+
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+
+        if humanoid and root and humanoid.Health > 0 then
+            circularDodge(humanoid, root)
+        end
+    end
+)
+
+-- NOCLIP
+local originalCollisions = {}
+local noclipCharacter = nil
+
+local function updateNoclip(character)
+    if noclipCharacter ~= character then
+        originalCollisions = {}
+        noclipCharacter = character
+    end
+
+    if states.Noclip then
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if originalCollisions[part] == nil then
+                    originalCollisions[part] = part.CanCollide
+                end
+                part.CanCollide = false
+            end
+        end
+    else
+        for part, originalValue in pairs(originalCollisions) do
+            if part and part.Parent then
+                part.CanCollide = originalValue
+            end
+        end
+        originalCollisions = {}
+    end
+end
+
+-- GIRO
+local function updateSpin(root)
+    local spin = root:FindFirstChild("PrincesinhawSpin")
+
+    if states.Spin then
+        if not spin then
+            spin = Instance.new("BodyAngularVelocity")
+            spin.Name = "PrincesinhawSpin"
+            spin.MaxTorque = Vector3.new(0, math.huge, 0)
+            spin.AngularVelocity = Vector3.new(0, 12, 0)
+            spin.P = 5000
+            spin.Parent = root
+        end
+    elseif spin then
+        spin:Destroy()
+    end
+end
+
+-- MOVIMENTAÇÃO PRINCIPAL
+task.spawn(function()
+    while gui.Parent do
+        task.wait(0.12)
+
+        local character = player.Character
+        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+
+        if not humanoid or not root or humanoid.Health <= 0 then
+            continue
+        end
+
+        humanoid.WalkSpeed = states.Speed and WALK_SPEED or DEFAULT_SPEED
+
+        updateNoclip(character)
+        updateSpin(root)
+
+        if currentCharacter ~= character or not forwardDirection then
+            captureStageDirection(character)
+        end
+
+        -- AFK: PAUSA A MOVIMENTAÇÃO AUTOMÁTICA
+        if states.AFK then
+            humanoid:Move(Vector3.zero, false)
+            humanoid:MoveTo(root.Position)
+            continue
+        end
+
+        -- ESQUIVA CIRCULAR TEM PRIORIDADE
+        if states.CircularDodge then
+            continue
+        else
+            circleCenter = nil
+            circleReady = false
+        end
+
+        if not states.EnemyFollow and not states.AutoWalk then
+            humanoid:Move(Vector3.zero, false)
+            continue
+        end
+
+        local enemies, nearestEnemy = getAllEnemies(root)
+
+        -- REGISTRAR INIMIGOS ENCONTRADOS NESTA FASE
+        for _, data in ipairs(enemies) do
+            if data.model then
+                trackedPhaseEnemies[data.model] = true
+            end
+        end
+
+        -- SE ESTIVER NO TEMPO DE PAUSA, MANTER O PERSONAGEM PARADO
+        if os.clock() < defeatPauseUntil then
+            humanoid:Move(Vector3.zero, false)
+            humanoid:MoveTo(root.Position)
+            continue
+        end
+
+        -- VERIFICAR SE TODOS OS INIMIGOS REGISTRADOS FORAM DERROTADOS
+        local hasTrackedEnemies = false
+        local hasLivingTrackedEnemy = false
+
+        for enemy in pairs(trackedPhaseEnemies) do
+            if enemy and enemy.Parent then
+                local enemyHumanoid = enemy:FindFirstChildOfClass("Humanoid")
+
+                if enemyHumanoid then
+                    hasTrackedEnemies = true
+
+                    if enemyHumanoid.Health > 0 then
+                        hasLivingTrackedEnemy = true
+                    end
+                end
+            end
+        end
+
+        -- ÚLTIMO INIMIGO DERROTADO: PAUSA DE 2 SEGUNDOS
+        if hasTrackedEnemies and not hasLivingTrackedEnemy then
+            trackedPhaseEnemies = {}
+            defeatPauseUntil = os.clock() + DEFEAT_PAUSE_DURATION
+
+            humanoid:Move(Vector3.zero, false)
+            humanoid:MoveTo(root.Position)
+
+            print("💗 Fase concluída! Pausando por 2 segundos...")
+            continue
+        end
+
+        -- ESQUIVA LATERAL
+        if states.SupremeDodge
+        and states.EnemyFollow
+        and #enemies > 0 then
+
+            circleCenter = nil
+            circleReady = false
+            supremeDodge(humanoid, root, enemies)
+
+        -- PERSEGUIR INIMIGOS
+        elseif states.EnemyFollow and nearestEnemy then
+            circleCenter = nil
+            circleReady = false
+
+            local enemyRoot =
+                nearestEnemy:FindFirstChild("HumanoidRootPart")
+
+            if enemyRoot then
+                local offset = root.Position - enemyRoot.Position
+                local direction
+
+                if offset.Magnitude > 0.1 then
+                    direction = offset.Unit
+                else
+                    direction = Vector3.new(0, 0, 1)
+                end
+
+                local destination = enemyRoot.Position + direction * 5
+
+                local path = PathfindingService:CreatePath({
+                    AgentRadius = 2,
+                    AgentHeight = 5,
+                    AgentCanJump = true,
+                    WaypointSpacing = 5
+                })
+
+                local success = pcall(function()
+                    path:ComputeAsync(root.Position, destination)
+                end)
+
+                if success and path.Status == Enum.PathStatus.Success then
+                    local waypoints = path:GetWaypoints()
+
+                    if waypoints[2] then
+                        local waypoint = waypoints[2]
+
+                        if waypoint.Action == Enum.PathWaypointAction.Jump then
+                            humanoid.Jump = true
+                        end
+
+                        humanoid:MoveTo(waypoint.Position)
+                    else
+                        humanoid:MoveTo(destination)
+                    end
+                else
+                    humanoid:MoveTo(destination)
+                end
+            end
+
+        -- VOLTAR AO CENTRO E AVANÇAR
+        elseif states.AutoWalk then
+            circleCenter = nil
+            circleReady = false
+
+            local destination = getCenterPosition(
+                root,
+                CENTER_RETURN_SPEED
+            )
+
+            humanoid:MoveTo(destination)
+
+            if humanoid.MoveDirection.Magnitude < 0.05 then
+                humanoid.Jump = true
+            end
+        else
+            circleCenter = nil
+            circleReady = false
+            humanoid:MoveTo(root.Position)
+        end
+    end
+end)
+
+print("💗 PRINCESINHAW HUB - ATUALIZADO!")
