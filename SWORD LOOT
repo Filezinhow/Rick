@@ -1,0 +1,2619 @@
+--[[
+    PRINCESINHAW HUB 💗
+    WORLD 2 - LINHA LATERAL FIXA + NOCLIP EXCLUSIVO
+
+    CORREÇÕES:
+    - Linha registrada uma única vez por personagem.
+    - Deslocamento de 8 studs aplicado uma única vez.
+    - Movimento inicial não reinicia ao aparecer inimigo.
+    - Posição lateral não acumula entre ciclos ou fases.
+    - Noclip exclusivo do Auto Farm World 2.
+    - Noclip geral independente.
+    - Colisões originais restauradas corretamente.
+    - Auto Farm permanece ligado após a morte.
+    - Reinicia automaticamente após o renascimento.
+    - Auto Farm World 1 verifica inimigos a cada 1 segundo.
+    - Auto Farm World 1 só anda quando os 7 inimigos estiverem mortos.
+    - World 2 mantém sua detecção exclusiva W2_.
+    - Auto Farm World 1 anda 1 segundo e para 2 segundos.
+    - Ciclo do Auto Farm World 1 repetido a cada 3 segundos.
+    - Movimento do Auto Farm World 1 em controlador independente.
+    - Perseguir inimigos corrigido para o World 1.
+    - Esquiva Suprema alterna esquerda e direita continuamente.
+    - Esquiva Circular corrigida para o World 1.
+    - Detecção de combate World 1 separada do World 2.
+    - Esquivas com prioridade sobre AutoWalk no World 1.
+    - Auto Farm World 2 preservado.
+]]
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local PathfindingService = game:GetService("PathfindingService")
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- CONFIGURAÇÕES
+local DEFAULT_SPEED, WALK_SPEED = 16, 16
+local MIN_SPEED, MAX_SPEED = 16, 24
+
+local WORLD2_INITIAL_DURATION = 1.5
+local WORLD2_MOVE_DURATION = 1
+local WORLD2_PAUSE_DURATION = 2
+local DEFEAT_PAUSE_DURATION = 2
+
+local WORLD2_LINE_LEFT_OFFSET = 8
+
+local DODGE_SCAN_DISTANCE = 150
+local DODGE_SIDE_DISTANCE = 60
+local DODGE_INTERVAL = 0.65
+local CIRCLE_RADIUS = 20
+local CENTER_RETURN_SPEED = 35
+
+local ENEMY_SCAN_INTERVAL = 0.5
+local ENEMY_REMOVE_GRACE = 0.65
+local ENEMY_STOP_DISTANCE = 6
+
+local WORLD2_WALL_CHECK_DISTANCE = 5
+local WORLD2_WALL_CHECK_HEIGHTS = {0.5, 1.5, 2.5}
+
+local WORLD2_CENTER_X = -13029.51
+local WORLD2_CENTER_Z = -1419.94
+
+local WORLD2_SCAN_A = Vector3.new(-12991.54,154.16,-1568.47)
+local WORLD2_SCAN_B = Vector3.new(-12997.94,166.16,-1387.66)
+
+local WORLD2_LINE_DIRECTION =
+    Vector3.new(0.0353,0,-0.9994).Unit
+
+-- AUTO FARM WORLD 1
+local AUTO_WALK_CHECK_INTERVAL = 1
+local AUTO_WALK_MOVE_DURATION = 1
+local AUTO_WALK_PAUSE_DURATION = 2
+local AUTO_WALK_CYCLE_DURATION =
+    AUTO_WALK_MOVE_DURATION + AUTO_WALK_PAUSE_DURATION
+
+local lastAutoWalkEnemyCheck = 0
+local autoWalkEnemyBlocked = false
+local autoWalkDirection = nil
+local autoWalkCycleStartedAt = 0
+local autoWalkWasBlocked = false
+
+local PINK = Color3.fromRGB(255,25,145)
+local LIGHT_PINK = Color3.fromRGB(255,105,190)
+local WHITE = Color3.fromRGB(255,255,255)
+local DARK = Color3.fromRGB(42,12,31)
+local PANEL = Color3.fromRGB(65,18,48)
+local MUTED = Color3.fromRGB(145,105,130)
+local BLACK = Color3.fromRGB(15,8,13)
+
+local DISCORD_LINK =
+    "https://discord.com/channels/@me/1572446867969806347"
+
+local forwardDirection,currentCharacter,laneOrigin
+local primaryLineLocked = false
+local primaryLineOrigin,primaryLineDirection,primaryLineRight
+
+local world2StartupActive = false
+local world2StartupDone = false
+local world2StartupStartedAt = nil
+local world2BackwardDirection,world2LeftDirection
+local world2OriginalForward,world2OriginalAutoRotate
+local world2Character
+
+local world2WaitingForRespawn = false
+
+local world2CycleStartedAt = 0
+local world2PausePosition = nil
+local world2PauseCycle = nil
+
+local camera = workspace.CurrentCamera
+local world2CameraActive = false
+local savedCameraType,savedCameraSubject,savedCameraCFrame
+
+local WORLD2_CAMERA_DISTANCE = 16
+local WORLD2_CAMERA_HEIGHT = 6
+local WORLD2_CAMERA_LOOK_AHEAD = 8
+
+local defeatPauseUntil = 0
+local trackedPhaseEnemies = {}
+local phaseEnemySeen = false
+local lastEnemyScan = 0
+
+local circleCenter,circleReady = nil,false
+local dodgeSide,lastDodgeTime = 1,0
+
+local originalCollisions,noclipCharacter = {},nil
+
+local restoreWorld2Camera
+
+-- DIAGNÓSTICO
+local world2StatusLabel
+local world2CurrentStatus = "Auto Farm desligado"
+local world2WallBlocked = false
+
+local function setWorld2Status(message,color)
+    world2CurrentStatus = message
+
+    if world2StatusLabel and world2StatusLabel.Parent then
+        world2StatusLabel.Text = "💗 AUTO FARM: "..message
+        world2StatusLabel.TextColor3 =
+            color or Color3.fromRGB(255,190,220)
+    end
+end
+
+-- ESTADOS
+local states = {
+    PlayerESP=false,
+    NameESP=false,
+    DistanceESP=false,
+    HealthESP=false,
+
+    Noclip=false,
+    Speed=false,
+    EnemyFollow=false,
+    AutoWalk=false,
+
+    AutoFarmWorld2=false,
+    AutoFarmWorld2Noclip=false,
+
+    Spin=false,
+    SupremeDodge=false,
+    CircularDodge=false,
+
+    FPSBoost=false,
+    AFK=false,
+    Bypass=false,
+    Undetected=false
+}
+
+-- LIMPAR HUBS ANTIGOS
+for _,name in ipairs({
+    "PinkOuroHub",
+    "PrincesinhawHub",
+    "PrincesinhawIntro"
+}) do
+    local old = playerGui:FindFirstChild(name)
+    if old then old:Destroy() end
+end
+
+pcall(function()
+    RunService:UnbindFromRenderStep("PrincesinhawWorld2Move")
+    RunService:UnbindFromRenderStep("PrincesinhawCircularMove")
+    RunService:UnbindFromRenderStep("PrincesinhawAutoWalk")
+end)
+
+-- FUNÇÕES VISUAIS
+local function corner(obj,radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0,radius)
+    c.Parent = obj
+end
+
+local function stroke(obj,color,thickness)
+    local s = Instance.new("UIStroke")
+    s.Color,s.Thickness = color,thickness
+    s.Parent = obj
+end
+
+local function chrome(obj)
+    local g = Instance.new("UIGradient")
+    g.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0,Color3.fromRGB(110,0,60)),
+        ColorSequenceKeypoint.new(0.3,PINK),
+        ColorSequenceKeypoint.new(0.5,WHITE),
+        ColorSequenceKeypoint.new(0.7,LIGHT_PINK),
+        ColorSequenceKeypoint.new(1,Color3.fromRGB(110,0,60))
+    })
+    g.Rotation = 35
+    g.Parent = obj
+end
+
+-- INTRODUÇÃO
+local intro = Instance.new("ScreenGui")
+intro.Name,intro.IgnoreGuiInset,intro.ResetOnSpawn,intro.DisplayOrder =
+    "PrincesinhawIntro",true,false,100
+intro.Parent = playerGui
+
+local introBg = Instance.new("Frame")
+introBg.Size = UDim2.fromScale(1,1)
+introBg.BackgroundColor3 = Color3.fromRGB(25,5,19)
+introBg.BorderSizePixel = 0
+introBg.Parent = intro
+
+local glow = Instance.new("Frame")
+glow.AnchorPoint = Vector2.new(0.5,0.5)
+glow.Position = UDim2.fromScale(0.5,0.5)
+glow.Size = UDim2.fromOffset(20,20)
+glow.BackgroundColor3 = PINK
+glow.BackgroundTransparency = 0.2
+glow.Parent = introBg
+corner(glow,100)
+stroke(glow,LIGHT_PINK,4)
+
+local function introLabel(text,y,height,color,font)
+    local l = Instance.new("TextLabel")
+    l.AnchorPoint = Vector2.new(0.5,0.5)
+    l.Position = UDim2.fromScale(0.5,y)
+    l.Size = UDim2.new(0.9,0,height)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = color
+    l.TextTransparency = 1
+    l.Font = font
+    l.TextScaled = true
+    l.Parent = introBg
+    return l
+end
+
+local introTitle = introLabel(
+    "💗 PRINCESINHAW HUB 💗",0.40,60,WHITE,Enum.Font.GothamBlack
+)
+introTitle.TextStrokeColor3 = PINK
+introTitle.TextStrokeTransparency = 0.2
+
+local introSub = introLabel(
+    "Lady Arya e Biazinhaw",0.55,42,LIGHT_PINK,Enum.Font.GothamBold
+)
+
+local introBest = introLabel(
+    "✨ BEST FRIENDS ✨",0.68,35,WHITE,Enum.Font.GothamBlack
+)
+
+TweenService:Create(glow,TweenInfo.new(0.8,Enum.EasingStyle.Back),{
+    Size=UDim2.fromOffset(430,430),
+    BackgroundTransparency=0.88
+}):Play()
+
+task.wait(0.15)
+
+for _,l in ipairs({introTitle,introSub,introBest}) do
+    TweenService:Create(l,TweenInfo.new(0.45),{
+        TextTransparency=0
+    }):Play()
+end
+
+task.wait(3.9)
+
+TweenService:Create(introBg,TweenInfo.new(0.45),{
+    BackgroundTransparency=1
+}):Play()
+
+for _,item in ipairs(introBg:GetDescendants()) do
+    if item:IsA("TextLabel") then
+        TweenService:Create(item,TweenInfo.new(0.45),{
+            TextTransparency=1
+        }):Play()
+    elseif item:IsA("Frame") then
+        TweenService:Create(item,TweenInfo.new(0.45),{
+            BackgroundTransparency=1
+        }):Play()
+    end
+end
+
+task.wait(0.55)
+intro:Destroy()
+
+-- GUI PRINCIPAL
+local gui = Instance.new("ScreenGui")
+gui.Name = "PrincesinhawHub"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(360,490)
+main.Position = UDim2.new(0.5,-180,0.5,-245)
+main.BackgroundColor3 = DARK
+main.BorderSizePixel = 0
+main.ClipsDescendants = true
+main.Parent = gui
+corner(main,14)
+stroke(main,PINK,2.5)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1,0,0,55)
+header.BackgroundColor3 = PINK
+header.BorderSizePixel = 0
+header.ZIndex = 2
+header.Parent = main
+corner(header,14)
+chrome(header)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1,-145,1,0)
+title.Position = UDim2.fromOffset(12,0)
+title.BackgroundTransparency = 1
+title.Text = "💗 PRINCESINHAW HUB"
+title.TextColor3 = WHITE
+title.TextStrokeColor3 = BLACK
+title.TextStrokeTransparency = 0.5
+title.TextSize = 16
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.ZIndex = 3
+title.Parent = header
+
+local function headerButton(text,x)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(30,30)
+    b.Position = UDim2.new(1,x,0,12)
+    b.Text = text
+    b.TextColor3 = WHITE
+    b.TextSize = 18
+    b.Font = Enum.Font.GothamBold
+    b.BackgroundColor3 = DARK
+    b.BorderSizePixel = 0
+    b.ZIndex = 4
+    b.Parent = header
+    corner(b,8)
+    return b
+end
+
+local smallerButton = headerButton("−",-112)
+local biggerButton = headerButton("+",-76)
+local minimize = headerButton("—",-40)
+
+local dragging,dragStart,startPos = false,nil,nil
+
+header.InputBegan:Connect(function(input)
+    if input.UserInputType==Enum.UserInputType.MouseButton1
+    or input.UserInputType==Enum.UserInputType.Touch then
+        dragging,dragStart,startPos = true,input.Position,main.Position
+    end
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if dragging and (
+        input.UserInputType==Enum.UserInputType.MouseMovement
+        or input.UserInputType==Enum.UserInputType.Touch
+    ) then
+        local delta = input.Position-dragStart
+        main.Position = UDim2.new(
+            startPos.X.Scale,startPos.X.Offset+delta.X,
+            startPos.Y.Scale,startPos.Y.Offset+delta.Y
+        )
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType==Enum.UserInputType.MouseButton1
+    or input.UserInputType==Enum.UserInputType.Touch then
+        dragging = false
+    end
+end)
+
+local panelWidth,panelHeight,minimized = 360,490,false
+
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0,105,1,-70)
+sidebar.Position = UDim2.fromOffset(10,63)
+sidebar.BackgroundColor3 = PANEL
+sidebar.BorderSizePixel = 0
+sidebar.ZIndex = 2
+sidebar.Parent = main
+corner(sidebar,10)
+stroke(sidebar,PINK,1)
+
+local content = Instance.new("Frame")
+content.Size = UDim2.new(1,-130,1,-75)
+content.Position = UDim2.fromOffset(120,65)
+content.BackgroundTransparency = 1
+content.ZIndex = 2
+content.Parent = main
+
+local function resizePanel(delta)
+    if minimized then return end
+    panelWidth = math.clamp(panelWidth+delta,300,500)
+    panelHeight = math.clamp(panelHeight+delta,390,650)
+    main.Size = UDim2.fromOffset(panelWidth,panelHeight)
+end
+
+biggerButton.MouseButton1Click:Connect(function()
+    resizePanel(25)
+end)
+
+smallerButton.MouseButton1Click:Connect(function()
+    resizePanel(-25)
+end)
+
+minimize.MouseButton1Click:Connect(function()
+    minimized = not minimized
+    sidebar.Visible = not minimized
+    content.Visible = not minimized
+    biggerButton.Visible = not minimized
+    smallerButton.Visible = not minimized
+
+    main.Size = minimized
+        and UDim2.fromOffset(panelWidth,55)
+        or UDim2.fromOffset(panelWidth,panelHeight)
+
+    minimize.Text = minimized and "+" or "—"
+end)
+
+-- PÁGINAS
+local pages,buttons = {},{}
+
+local function createPage(name)
+    local page = Instance.new("ScrollingFrame")
+    page.Name = name
+    page.Size = UDim2.fromScale(1,1)
+    page.BackgroundTransparency = 1
+    page.BorderSizePixel = 0
+    page.ScrollBarThickness = 4
+    page.ScrollBarImageColor3 = PINK
+    page.Visible = false
+    page.CanvasSize = UDim2.new(0,0,0,0)
+    page.ZIndex = 2
+    page.Parent = content
+
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0,9)
+    layout.Parent = page
+
+    layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+        page.CanvasSize = UDim2.new(
+            0,0,0,layout.AbsoluteContentSize.Y+10
+        )
+    end)
+
+    pages[name] = page
+    return page
+end
+
+local function clearESP(character)
+    if not character then return end
+
+    local h = character:FindFirstChild("PinkOuroHighlight")
+    if h then h:Destroy() end
+
+    local head = character:FindFirstChild("Head")
+    local tag = head and head:FindFirstChild("PinkOuroInfo")
+    if tag then tag:Destroy() end
+end
+
+local function updateESP(target)
+    if target==player then return end
+
+    local char = target.Character
+    if not char then return end
+
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local head = char:FindFirstChild("Head")
+    local root = char:FindFirstChild("HumanoidRootPart")
+
+    if not hum or not head or not root or hum.Health<=0 then
+        clearESP(char)
+        return
+    end
+
+    if states.PlayerESP then
+        local h = char:FindFirstChild("PinkOuroHighlight")
+        if not h then
+            h = Instance.new("Highlight")
+            h.Name = "PinkOuroHighlight"
+            h.Parent = char
+        end
+
+        h.Adornee = char
+        h.FillColor = PINK
+        h.OutlineColor = WHITE
+        h.FillTransparency = 0.65
+    else
+        local h = char:FindFirstChild("PinkOuroHighlight")
+        if h then h:Destroy() end
+    end
+
+    local show = states.NameESP or states.DistanceESP or states.HealthESP
+    local tag = head:FindFirstChild("PinkOuroInfo")
+
+    if not show then
+        if tag then tag:Destroy() end
+        return
+    end
+
+    if not tag then
+        tag = Instance.new("BillboardGui")
+        tag.Name = "PinkOuroInfo"
+        tag.Size = UDim2.fromOffset(200,65)
+        tag.StudsOffset = Vector3.new(0,3,0)
+        tag.AlwaysOnTop = true
+        tag.Parent = head
+
+        local label = Instance.new("TextLabel")
+        label.Name = "Text"
+        label.Size = UDim2.fromScale(1,1)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = WHITE
+        label.TextStrokeColor3 = BLACK
+        label.TextStrokeTransparency = 0
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 13
+        label.TextWrapped = true
+        label.Parent = tag
+    end
+
+    local info = {}
+
+    if states.NameESP then
+        table.insert(info,target.DisplayName)
+    end
+
+    if states.DistanceESP then
+        local myRoot = player.Character
+            and player.Character:FindFirstChild("HumanoidRootPart")
+
+        if myRoot then
+            table.insert(
+                info,
+                math.floor((myRoot.Position-root.Position).Magnitude)
+                    .." studs"
+            )
+        end
+    end
+
+    if states.HealthESP then
+        table.insert(
+            info,
+            "HP: "..math.floor(hum.Health).."/"..math.floor(hum.MaxHealth)
+        )
+    end
+
+    tag.Text.Text = table.concat(info,"\n")
+end
+
+local function refreshButton(name)
+    local status = buttons[name]
+    if status then
+        status.Text = states[name] and "ON" or "OFF"
+        status.BackgroundColor3 = states[name] and PINK or MUTED
+    end
+end
+
+local function getFlatCharacterDirections(root)
+    if not root then return nil end
+
+    local look = root.CFrame.LookVector
+    local flat = Vector3.new(look.X,0,look.Z)
+
+    return flat.Magnitude>0.01 and flat.Unit or nil
+end
+
+local function stopCharacterMovement(humanoid,root)
+    if not humanoid or not root then return end
+
+    humanoid:Move(Vector3.zero,false)
+    humanoid:MoveTo(root.Position)
+
+    local velocity = root.AssemblyLinearVelocity
+    root.AssemblyLinearVelocity = Vector3.new(0,velocity.Y,0)
+    root.AssemblyAngularVelocity = Vector3.zero
+end
+
+-- DETECÇÃO EXCLUSIVA DOS INIMIGOS WORLD 2
+local function isWorld2Enemy(model)
+    if not model or not model:IsA("Model") then
+        return false
+    end
+
+    if model.Name=="W2_KappaSpearfisher" then
+        return model:FindFirstChildOfClass("Humanoid")~=nil
+    end
+
+    if string.match(model.Name,"^W2_") then
+        return model:FindFirstChildOfClass("Humanoid")~=nil
+    end
+
+    return false
+end
+
+local function getEnemyHumanoid(model)
+    if not model then return nil end
+    return model:FindFirstChildOfClass("Humanoid")
+end
+
+-- DETECÇÃO EXCLUSIVA DOS INIMIGOS WORLD 1
+local WORLD1_ENEMY_NAMES = {
+    ["Marrowblade"] = true,
+    ["Grubkin"] = true,
+    ["ChampionRavager"] = true,
+    ["ChampionMaulhorn"] = true,
+    ["Lantern"] = true,
+    ["ENEMY_Dreadhelm_Slash1"] = true,
+    ["Bloodfang"] = true
+}
+
+local function hasAnyWorld1StageEnemyAlive()
+    for _,object in ipairs(workspace:GetDescendants()) do
+        if object:IsA("Model")
+        and WORLD1_ENEMY_NAMES[object.Name] then
+
+            local humanoid = object:FindFirstChildOfClass("Humanoid")
+
+            if humanoid and humanoid.Health>0 then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+local function getEnemyRoot(model)
+    if not model then return nil end
+
+    return model:FindFirstChild("HumanoidRootPart")
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA("BasePart")
+end
+
+local function registerPhaseEnemy(model)
+    if not isWorld2Enemy(model) then return end
+    if trackedPhaseEnemies[model] then return end
+
+    local humanoid = getEnemyHumanoid(model)
+    if not humanoid then return end
+
+    local record = {
+        model = model,
+        humanoid = humanoid,
+        dead = humanoid.Health<=0,
+        removedAt = nil
+    }
+
+    trackedPhaseEnemies[model] = record
+
+    if humanoid.Health>0 then
+        phaseEnemySeen = true
+        defeatPauseUntil = 0
+    end
+
+    record.diedConnection = humanoid.Died:Connect(function()
+        record.dead = true
+        record.diedAt = os.clock()
+    end)
+
+    record.ancestryConnection = model.AncestryChanged:Connect(function()
+        if not model:IsDescendantOf(workspace) then
+            record.removedAt = record.removedAt or os.clock()
+        else
+            record.removedAt = nil
+        end
+    end)
+end
+
+local function scanWorld2Enemies()
+    local now = os.clock()
+
+    if now-lastEnemyScan<ENEMY_SCAN_INTERVAL then
+        return
+    end
+
+    lastEnemyScan = now
+
+    for _,object in ipairs(workspace:GetDescendants()) do
+        if object:IsA("Model") and isWorld2Enemy(object) then
+            registerPhaseEnemy(object)
+        end
+    end
+
+    for model,record in pairs(trackedPhaseEnemies) do
+        local humanoid = record.humanoid
+
+        if humanoid and humanoid.Health<=0 then
+            record.dead = true
+            record.diedAt = record.diedAt or now
+        end
+
+        if not model:IsDescendantOf(workspace) then
+            record.removedAt = record.removedAt or now
+        end
+
+        local confirmedDead = record.dead
+        local removedLongEnough = record.removedAt
+            and now-record.removedAt>=ENEMY_REMOVE_GRACE
+
+        if confirmedDead or removedLongEnough then
+            if record.diedConnection then
+                record.diedConnection:Disconnect()
+            end
+
+            if record.ancestryConnection then
+                record.ancestryConnection:Disconnect()
+            end
+
+            trackedPhaseEnemies[model] = nil
+        end
+    end
+end
+
+workspace.DescendantAdded:Connect(function(object)
+    local model
+
+    if object:IsA("Model") then
+        model = object
+    else
+        model = object:FindFirstAncestorOfClass("Model")
+    end
+
+    if not model then return end
+
+    task.defer(function()
+        if model.Parent then
+            registerPhaseEnemy(model)
+        end
+    end)
+end)
+
+CollectionService:GetInstanceAddedSignal("Enemy"):Connect(function(object)
+    local model = object:IsA("Model")
+        and object
+        or object:FindFirstAncestorOfClass("Model")
+
+    if model then
+        task.defer(function()
+            registerPhaseEnemy(model)
+        end)
+    end
+end)
+
+task.spawn(function()
+    while gui.Parent do
+        scanWorld2Enemies()
+        task.wait(ENEMY_SCAN_INTERVAL)
+    end
+end)
+
+local function hasAnyStageEnemyAlive()
+    scanWorld2Enemies()
+
+    for model,record in pairs(trackedPhaseEnemies) do
+        if model:IsDescendantOf(workspace) then
+            local humanoid = record.humanoid
+
+            if humanoid and humanoid.Health>0 then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+-- DETECÇÃO ORIGINAL DO WORLD 2 PARA O AUTO FARM.
+-- NÃO INCLUI INIMIGOS DO WORLD 1.
+local function getAllEnemies(root)
+    local enemies,nearest,shortest = {},nil,math.huge
+
+    if not root then
+        return enemies,nearest,shortest
+    end
+
+    scanWorld2Enemies()
+
+    for model,record in pairs(trackedPhaseEnemies) do
+        if model:IsDescendantOf(workspace) then
+            local humanoid = record.humanoid
+            local enemyRoot = getEnemyRoot(model)
+
+            if humanoid and humanoid.Health>0 and enemyRoot then
+                local distance =
+                    (root.Position-enemyRoot.Position).Magnitude
+
+                if distance<=DODGE_SCAN_DISTANCE then
+                    table.insert(enemies,{
+                        model=model,
+                        root=enemyRoot,
+                        humanoid=humanoid,
+                        distance=distance
+                    })
+
+                    if distance<shortest then
+                        shortest = distance
+                        nearest = model
+                    end
+                end
+            end
+        end
+    end
+
+    return enemies,nearest,shortest
+end
+
+-- DETECÇÃO DE COMBATE EXCLUSIVA DO WORLD 1.
+-- NÃO ALTERA A LISTA DE FASES DO WORLD 2.
+local world1CombatCache = {}
+local lastWorld1CombatScan = 0
+local WORLD1_COMBAT_SCAN_INTERVAL = 0.35
+
+local function getWorld1CombatEnemies(root)
+    local enemies,nearest,shortest = {},nil,math.huge
+
+    if not root then
+        return enemies,nearest,shortest
+    end
+
+    local now = os.clock()
+
+    if now-lastWorld1CombatScan>=WORLD1_COMBAT_SCAN_INTERVAL then
+        lastWorld1CombatScan = now
+
+        local detected = {}
+
+        for _,object in ipairs(workspace:GetDescendants()) do
+            if object:IsA("Model")
+            and WORLD1_ENEMY_NAMES[object.Name] then
+
+                local humanoid = object:FindFirstChildOfClass("Humanoid")
+                local enemyRoot = getEnemyRoot(object)
+
+                if humanoid and humanoid.Health>0 and enemyRoot then
+                    detected[object] = {
+                        model=object,
+                        humanoid=humanoid,
+                        root=enemyRoot
+                    }
+                end
+            end
+        end
+
+        world1CombatCache = detected
+    end
+
+    for model,data in pairs(world1CombatCache) do
+        if model
+        and model:IsDescendantOf(workspace)
+        and data.humanoid
+        and data.humanoid.Health>0
+        and data.root
+        and data.root.Parent then
+
+            local distance =
+                (root.Position-data.root.Position).Magnitude
+
+            if distance<=DODGE_SCAN_DISTANCE then
+                table.insert(enemies,{
+                    model=model,
+                    humanoid=data.humanoid,
+                    root=data.root,
+                    distance=distance
+                })
+
+                if distance<shortest then
+                    shortest = distance
+                    nearest = model
+                end
+            end
+        end
+    end
+
+    return enemies,nearest,shortest
+end
+
+local function hasLivingEnemyNearby(root)
+    local enemies = getAllEnemies(root)
+    return #enemies>0
+end
+
+local function updateDefeatPause()
+    local alive = hasAnyStageEnemyAlive()
+
+    if alive then
+        phaseEnemySeen = true
+        defeatPauseUntil = 0
+        return true,false
+    end
+
+    if phaseEnemySeen then
+        if defeatPauseUntil==0 then
+            defeatPauseUntil = os.clock()+DEFEAT_PAUSE_DURATION
+        end
+
+        if os.clock()<defeatPauseUntil then
+            return false,true
+        end
+
+        phaseEnemySeen = false
+        defeatPauseUntil = 0
+    end
+
+    return false,false
+end
+
+-- LINHA RETA FIXA
+local function clearPrimaryLine()
+    primaryLineLocked = false
+    primaryLineOrigin = nil
+    primaryLineDirection = nil
+    primaryLineRight = nil
+end
+
+local function registerPrimaryLine(origin,direction)
+    if primaryLineLocked then
+        return true
+    end
+
+    local fixedDirection = WORLD2_LINE_DIRECTION
+
+    local right = Vector3.new(
+        -fixedDirection.Z,0,fixedDirection.X
+    ).Unit
+
+    local left = -right
+
+    local shiftedOrigin =
+        Vector3.new(origin.X,origin.Y,origin.Z)
+        +left*WORLD2_LINE_LEFT_OFFSET
+
+    primaryLineOrigin = shiftedOrigin
+    primaryLineDirection = fixedDirection
+    primaryLineRight = right
+
+    primaryLineLocked = true
+    forwardDirection = fixedDirection
+    laneOrigin = primaryLineOrigin
+
+    return true
+end
+
+local function getWorld2CorrectedOrigin(y)
+    local offset = Vector3.new(
+        WORLD2_CENTER_X,y,WORLD2_CENTER_Z
+    )-WORLD2_SCAN_A
+
+    local distance = offset:Dot(WORLD2_LINE_DIRECTION)
+    local projected =
+        WORLD2_SCAN_A+WORLD2_LINE_DIRECTION*distance
+
+    return Vector3.new(projected.X,y,projected.Z)
+end
+
+local function getLineProjection(position)
+    if not primaryLineLocked then
+        return position
+    end
+
+    local rel = position-primaryLineOrigin
+    local along = rel:Dot(primaryLineDirection)
+
+    local projected = primaryLineOrigin+primaryLineDirection*along
+
+    return Vector3.new(projected.X,position.Y,projected.Z)
+end
+
+-- DETECTAR PAREDES
+local function isWorld2ObstacleAhead(character,root,direction)
+    if not character or not root or not direction then
+        return false
+    end
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {character}
+    params.IgnoreWater = true
+
+    local flatDirection = Vector3.new(
+        direction.X,0,direction.Z
+    )
+
+    if flatDirection.Magnitude<0.01 then
+        return false
+    end
+
+    flatDirection = flatDirection.Unit
+
+    for _,height in ipairs(WORLD2_WALL_CHECK_HEIGHTS) do
+        local origin = root.Position+Vector3.new(0,height,0)
+
+        local result = workspace:Raycast(
+            origin,
+            flatDirection*WORLD2_WALL_CHECK_DISTANCE,
+            params
+        )
+
+        if result and result.Instance then
+            local hit = result.Instance
+
+            if hit:IsA("BasePart")
+            and hit.CanCollide
+            and not hit:IsDescendantOf(character) then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+local function moveOnPrimaryLine(humanoid,root)
+    if not primaryLineLocked or not primaryLineDirection then
+        setWorld2Status(
+            "Direção da linha não inicializada",
+            Color3.fromRGB(255,100,100)
+        )
+        return false
+    end
+
+    local direction = primaryLineDirection
+    local character = humanoid.Parent
+
+    if isWorld2ObstacleAhead(character,root,direction) then
+        world2WallBlocked = true
+        stopCharacterMovement(humanoid,root)
+        setWorld2Status(
+            "Parede à frente - aguardando caminho livre",
+            Color3.fromRGB(255,120,100)
+        )
+        return false
+    end
+
+    world2WallBlocked = false
+
+    local position = root.Position
+    local rel = position-primaryLineOrigin
+    local along = rel:Dot(direction)
+
+    local projected = primaryLineOrigin+direction*along
+
+    local corrected = Vector3.new(
+        projected.X,
+        position.Y,
+        projected.Z
+    )
+
+    local velocity = root.AssemblyLinearVelocity
+    local alongSpeed = velocity:Dot(direction)
+    local straightVelocity = direction*alongSpeed
+
+    root.AssemblyLinearVelocity = Vector3.new(
+        straightVelocity.X,
+        velocity.Y,
+        straightVelocity.Z
+    )
+
+    root.CFrame = CFrame.lookAt(
+        corrected,
+        corrected+direction
+    )
+
+    humanoid:Move(direction,false)
+
+    return true
+end
+
+-- BOTÕES E PÁGINAS
+local function createToggle(page,name,description)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(1,-8,0,48)
+    button.BackgroundColor3 = PANEL
+    button.Text = ""
+    button.BorderSizePixel = 0
+    button.ZIndex = 3
+    button.Parent = page
+    corner(button,9)
+    stroke(button,Color3.fromRGB(180,55,125),1)
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1,-75,1,0)
+    label.Position = UDim2.fromOffset(10,0)
+    label.BackgroundTransparency = 1
+    label.Text = description
+    label.TextColor3 = WHITE
+    label.TextSize = 12
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextWrapped = true
+    label.ZIndex = 4
+    label.Parent = button
+
+    local status = Instance.new("TextLabel")
+    status.Size = UDim2.fromOffset(48,25)
+    status.Position = UDim2.new(1,-55,0.5,-12)
+    status.BackgroundColor3 = states[name] and PINK or MUTED
+    status.Text = states[name] and "ON" or "OFF"
+    status.TextColor3 = WHITE
+    status.Font = Enum.Font.GothamBold
+    status.TextSize = 11
+    status.ZIndex = 4
+    status.Parent = button
+    corner(status,7)
+
+    buttons[name] = status
+
+    button.MouseButton1Click:Connect(function()
+        states[name] = not states[name]
+
+        -- O NOCLIP EXCLUSIVO NÃO LIGA FORA DO AUTO FARM.
+        if name=="AutoFarmWorld2Noclip"
+        and states.AutoFarmWorld2Noclip
+        and not states.AutoFarmWorld2 then
+
+            states.AutoFarmWorld2Noclip = false
+            refreshButton(name)
+
+            setWorld2Status(
+                "Ative o Auto Farm antes do Noclip World 2",
+                Color3.fromRGB(255,190,90)
+            )
+
+            return
+        end
+
+        refreshButton(name)
+
+        -- AUTO FARM WORLD 1: DETECÇÃO EXCLUSIVA WORLD 1.
+        if name=="AutoWalk" then
+            lastAutoWalkEnemyCheck = 0
+            autoWalkEnemyBlocked = false
+            autoWalkDirection = nil
+            autoWalkCycleStartedAt = os.clock()
+            autoWalkWasBlocked = false
+
+            if states.AutoWalk then
+                local character = player.Character
+                local root = character
+                    and character:FindFirstChild("HumanoidRootPart")
+
+                local direction =
+                    (primaryLineLocked and primaryLineDirection)
+                    or forwardDirection
+
+                if not direction or direction.Magnitude<0.01 then
+                    direction = getFlatCharacterDirections(root)
+                end
+
+                if direction and direction.Magnitude>0.01 then
+                    autoWalkDirection = Vector3.new(
+                        direction.X,0,direction.Z
+                    ).Unit
+                else
+                    autoWalkDirection = Vector3.new(0,0,-1)
+                end
+
+                autoWalkEnemyBlocked = hasAnyWorld1StageEnemyAlive()
+                lastAutoWalkEnemyCheck = os.clock()
+
+                if autoWalkEnemyBlocked then
+                    autoWalkWasBlocked = true
+                end
+            end
+        end
+
+        if name=="AutoFarmWorld2" then
+            local character = player.Character
+            local humanoid = character
+                and character:FindFirstChildOfClass("Humanoid")
+            local root = character
+                and character:FindFirstChild("HumanoidRootPart")
+
+            if states.AutoFarmWorld2 then
+                if not humanoid or not root then
+                    states.AutoFarmWorld2 = false
+                    refreshButton(name)
+
+                    setWorld2Status(
+                        "Personagem não encontrado",
+                        Color3.fromRGB(255,100,100)
+                    )
+
+                    return
+                end
+
+                local base = primaryLineLocked
+                    and -primaryLineDirection
+                    or forwardDirection
+
+                if not base or base.Magnitude<0.01 then
+                    base = getFlatCharacterDirections(root)
+                end
+
+                if not base or base.Magnitude<0.01 then
+                    base = Vector3.new(0,0,-1)
+                end
+
+                base = Vector3.new(base.X,0,base.Z).Unit
+
+                local actualRight = root.CFrame.RightVector
+                local actualLeft = Vector3.new(
+                    -actualRight.X,0,-actualRight.Z
+                )
+
+                if actualLeft.Magnitude<0.01 then
+                    actualLeft = Vector3.new(-1,0,0)
+                end
+
+                world2OriginalAutoRotate = humanoid.AutoRotate
+                world2OriginalForward = base
+
+                world2LeftDirection = actualLeft.Unit
+                world2BackwardDirection = WORLD2_LINE_DIRECTION
+                world2Character = character
+
+                humanoid.AutoRotate = false
+
+                world2StartupActive = true
+                world2StartupDone = false
+                world2StartupStartedAt = nil
+
+                world2CycleStartedAt = 0
+                world2PausePosition = nil
+                world2PauseCycle = nil
+
+                world2WallBlocked = false
+                world2WaitingForRespawn = false
+
+                clearPrimaryLine()
+
+                setWorld2Status(
+                    "Ligado - preparando movimento",
+                    LIGHT_PINK
+                )
+
+            else
+                states.AutoFarmWorld2Noclip = false
+                refreshButton("AutoFarmWorld2Noclip")
+
+                world2WaitingForRespawn = false
+
+                world2StartupActive = false
+                world2StartupDone = false
+                world2StartupStartedAt = nil
+
+                world2CycleStartedAt = 0
+                world2PausePosition = nil
+                world2PauseCycle = nil
+
+                world2WallBlocked = false
+
+                if humanoid and world2OriginalAutoRotate~=nil then
+                    humanoid.AutoRotate = world2OriginalAutoRotate
+                end
+
+                world2OriginalAutoRotate = nil
+                world2OriginalForward = nil
+                world2BackwardDirection = nil
+                world2LeftDirection = nil
+                world2Character = nil
+
+                clearPrimaryLine()
+
+                restoreWorld2Camera(humanoid)
+                setWorld2Status("Desligado",MUTED)
+            end
+
+        elseif name=="FPSBoost" then
+            Lighting.GlobalShadows = not states.FPSBoost
+
+        elseif name=="CircularDodge" and states.CircularDodge then
+            states.SupremeDodge = false
+            refreshButton("SupremeDodge")
+            circleCenter,circleReady = nil,false
+
+        elseif name=="SupremeDodge" and states.SupremeDodge then
+            states.CircularDodge = false
+            refreshButton("CircularDodge")
+            circleCenter,circleReady = nil,false
+        end
+    end)
+end
+
+local playerPage = createPage("PLAYER")
+local combatPage = createPage("COMBAT")
+local miscPage = createPage("MISC")
+
+createToggle(playerPage,"PlayerESP","Player ESP")
+createToggle(playerPage,"NameESP","Name ESP")
+createToggle(playerPage,"DistanceESP","Distance ESP")
+createToggle(playerPage,"HealthESP","Health ESP")
+createToggle(playerPage,"Noclip","Noclip")
+createToggle(playerPage,"Speed","Speed ajustável")
+
+-- VELOCIDADE
+local speedPanel = Instance.new("Frame")
+speedPanel.Size = UDim2.new(1,-8,0,66)
+speedPanel.BackgroundColor3 = PANEL
+speedPanel.BorderSizePixel = 0
+speedPanel.ZIndex = 3
+speedPanel.Parent = playerPage
+corner(speedPanel,9)
+stroke(speedPanel,PINK,1)
+
+local speedTitle = Instance.new("TextLabel")
+speedTitle.Size = UDim2.new(1,-12,0,24)
+speedTitle.Position = UDim2.fromOffset(8,2)
+speedTitle.BackgroundTransparency = 1
+speedTitle.Text = "VELOCIDADE: 16 - 24"
+speedTitle.TextColor3 = WHITE
+speedTitle.TextSize = 11
+speedTitle.Font = Enum.Font.GothamBold
+speedTitle.TextXAlignment = Enum.TextXAlignment.Left
+speedTitle.ZIndex = 4
+speedTitle.Parent = speedPanel
+
+local speedValue = Instance.new("TextLabel")
+speedValue.Size = UDim2.fromOffset(65,28)
+speedValue.Position = UDim2.new(0.5,-32,0,30)
+speedValue.BackgroundColor3 = DARK
+speedValue.Text = tostring(WALK_SPEED)
+speedValue.TextColor3 = LIGHT_PINK
+speedValue.TextSize = 14
+speedValue.Font = Enum.Font.GothamBlack
+speedValue.ZIndex = 4
+speedValue.Parent = speedPanel
+corner(speedValue,7)
+
+local function speedButton(text,x)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.fromOffset(42,28)
+    b.Position = UDim2.new(0.5,x,0,30)
+    b.BackgroundColor3 = PINK
+    b.Text = text
+    b.TextColor3 = WHITE
+    b.TextSize = 16
+    b.Font = Enum.Font.GothamBlack
+    b.ZIndex = 4
+    b.Parent = speedPanel
+    corner(b,7)
+    return b
+end
+
+local speedMinus = speedButton("−",-83)
+local speedPlus = speedButton("+",41)
+
+local function changeSpeed(amount)
+    WALK_SPEED = math.clamp(
+        WALK_SPEED+amount,MIN_SPEED,MAX_SPEED
+    )
+
+    speedValue.Text = tostring(WALK_SPEED)
+
+    if not states.Speed then
+        states.Speed = true
+        refreshButton("Speed")
+    end
+end
+
+speedMinus.MouseButton1Click:Connect(function()
+    changeSpeed(-1)
+end)
+
+speedPlus.MouseButton1Click:Connect(function()
+    changeSpeed(1)
+end)
+
+createToggle(combatPage,"EnemyFollow","Perseguir inimigos")
+createToggle(combatPage,"AutoWalk","💗 AUTO FARM WORLD 1")
+createToggle(combatPage,"AutoFarmWorld2","💗 AUTO FARM WORLD 2")
+
+createToggle(
+    combatPage,
+    "AutoFarmWorld2Noclip",
+    "🚪 NOCLIP AUTO FARM WORLD 2"
+)
+
+createToggle(combatPage,"Spin","Girar personagem")
+createToggle(combatPage,"SupremeDodge","👑 ESQUIVA SUPREMA LATERAL")
+createToggle(combatPage,"CircularDodge","🌀 ESQUIVA CIRCULAR")
+
+local function note(page,text,color,height)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1,-8,0,height or 32)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = color or WHITE
+    l.TextSize = 11
+    l.Font = Enum.Font.GothamBold
+    l.TextWrapped = true
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.ZIndex = 3
+    l.Parent = page
+    return l
+end
+
+note(
+    combatPage,
+    "👑 ATIVE A ESQUIVA CIRCULAR APENAS NO BOSS",
+    Color3.fromRGB(255,190,90),34
+)
+
+note(
+    combatPage,
+    "⚠ Desligue uma esquiva antes de ativar a outra",
+    Color3.fromRGB(255,190,90),30
+)
+
+world2StatusLabel = note(
+    combatPage,
+    "💗 AUTO FARM: Desligado",
+    LIGHT_PINK,
+    48
+)
+world2StatusLabel.TextYAlignment = Enum.TextYAlignment.Center
+world2StatusLabel.BackgroundColor3 = PANEL
+world2StatusLabel.BackgroundTransparency = 0
+world2StatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+world2StatusLabel.TextWrapped = true
+
+createToggle(miscPage,"FPSBoost","FPS Boost")
+createToggle(miscPage,"AFK","💤 AFK - Pausar movimentação")
+createToggle(miscPage,"Bypass","🔒 Bypass - Visual ON/OFF")
+createToggle(miscPage,"Undetected","👻 Undetected - Visual ON/OFF")
+
+local function decorativeButton(page,text,callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1,-8,0,44)
+    b.BackgroundColor3 = PANEL
+    b.Text = text
+    b.TextColor3 = WHITE
+    b.TextSize = 12
+    b.Font = Enum.Font.GothamBold
+    b.BorderSizePixel = 0
+    b.ZIndex = 3
+    b.Parent = page
+    corner(b,9)
+    stroke(b,PINK,1)
+    b.MouseButton1Click:Connect(callback)
+end
+
+decorativeButton(
+    miscPage,
+    "💾 SALVAR CONFIGURAÇÃO",
+    function() end
+)
+
+-- DISCORD
+local discordWindow = Instance.new("Frame")
+discordWindow.Size = UDim2.fromOffset(300,145)
+discordWindow.Position = UDim2.new(0.5,-150,0.5,-72)
+discordWindow.BackgroundColor3 = DARK
+discordWindow.BorderSizePixel = 0
+discordWindow.Visible = false
+discordWindow.ZIndex = 20
+discordWindow.Parent = gui
+corner(discordWindow,12)
+stroke(discordWindow,PINK,2)
+
+local discordTitle = Instance.new("TextLabel")
+discordTitle.Size = UDim2.new(1,-20,0,30)
+discordTitle.Position = UDim2.fromOffset(10,5)
+discordTitle.BackgroundTransparency = 1
+discordTitle.Text = "💗 LINK DO DISCORD"
+discordTitle.TextColor3 = WHITE
+discordTitle.TextSize = 14
+discordTitle.Font = Enum.Font.GothamBold
+discordTitle.ZIndex = 21
+discordTitle.Parent = discordWindow
+
+local discordBox = Instance.new("TextBox")
+discordBox.Size = UDim2.new(1,-20,0,38)
+discordBox.Position = UDim2.fromOffset(10,42)
+discordBox.BackgroundColor3 = PANEL
+discordBox.Text = DISCORD_LINK
+discordBox.TextColor3 = WHITE
+discordBox.TextSize = 10
+discordBox.Font = Enum.Font.Gotham
+discordBox.ClearTextOnFocus = false
+discordBox.TextEditable = true
+discordBox.TextXAlignment = Enum.TextXAlignment.Center
+discordBox.ZIndex = 21
+discordBox.Parent = discordWindow
+corner(discordBox,7)
+
+local discordClose = Instance.new("TextButton")
+discordClose.Size = UDim2.fromOffset(130,32)
+discordClose.Position = UDim2.new(0.5,-65,1,-42)
+discordClose.BackgroundColor3 = PINK
+discordClose.Text = "FECHAR"
+discordClose.TextColor3 = WHITE
+discordClose.TextSize = 12
+discordClose.Font = Enum.Font.GothamBold
+discordClose.ZIndex = 21
+discordClose.Parent = discordWindow
+corner(discordClose,7)
+
+discordClose.MouseButton1Click:Connect(function()
+    discordWindow.Visible = false
+end)
+
+decorativeButton(
+    miscPage,
+    "💗 MEU DISCORD - COPIAR LINK",
+    function()
+        discordWindow.Visible = true
+        discordBox:CaptureFocus()
+        discordBox.CursorPosition = #DISCORD_LINK+1
+
+        pcall(function()
+            GuiService:OpenBrowserWindow(DISCORD_LINK)
+        end)
+    end
+)
+
+-- ABAS
+local function createTab(name,emoji,y)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1,-10,0,43)
+    b.Position = UDim2.fromOffset(5,y)
+    b.BackgroundColor3 = DARK
+    b.Text = emoji.." "..name
+    b.TextColor3 = WHITE
+    b.TextSize = 12
+    b.Font = Enum.Font.GothamBold
+    b.BorderSizePixel = 0
+    b.ZIndex = 3
+    b.Parent = sidebar
+    corner(b,8)
+    stroke(b,PINK,1)
+
+    b.MouseButton1Click:Connect(function()
+        for _,p in pairs(pages) do
+            p.Visible = false
+        end
+
+        for _,tab in ipairs(sidebar:GetChildren()) do
+            if tab:IsA("TextButton") then
+                tab.BackgroundColor3 = DARK
+            end
+        end
+
+        pages[name].Visible = true
+        b.BackgroundColor3 = PINK
+    end)
+end
+
+createTab("PLAYER","👁️",8)
+createTab("COMBAT","⚔️",58)
+createTab("MISC","⚙️",108)
+
+pages.PLAYER.Visible = true
+
+local firstTab = sidebar:FindFirstChildOfClass("TextButton")
+if firstTab then
+    firstTab.BackgroundColor3 = PINK
+end
+
+-- CÂMERA WORLD 2
+restoreWorld2Camera = function(humanoid)
+    camera = workspace.CurrentCamera
+
+    if not world2CameraActive then
+        return
+    end
+
+    if camera then
+        camera.CameraType = savedCameraType or Enum.CameraType.Custom
+
+        camera.CameraSubject =
+            (humanoid and humanoid.Parent)
+            and humanoid
+            or savedCameraSubject
+
+        if savedCameraCFrame
+        and camera.CameraType==Enum.CameraType.Scriptable then
+            camera.CFrame = savedCameraCFrame
+        end
+    end
+
+    world2CameraActive = false
+    savedCameraType = nil
+    savedCameraSubject = nil
+    savedCameraCFrame = nil
+end
+
+local function activateWorld2Camera()
+    camera = workspace.CurrentCamera
+    if not camera then return end
+
+    if not world2CameraActive then
+        savedCameraType = camera.CameraType
+        savedCameraSubject = camera.CameraSubject
+        savedCameraCFrame = camera.CFrame
+        world2CameraActive = true
+    end
+
+    camera.CameraType = Enum.CameraType.Scriptable
+end
+
+local function updateWorld2Camera(root)
+    if not root or not primaryLineLocked
+    or not primaryLineDirection then
+        return
+    end
+
+    camera = workspace.CurrentCamera
+    if not camera then return end
+
+    activateWorld2Camera()
+
+    local direction = primaryLineDirection
+
+    local cameraPosition =
+        root.Position-direction*WORLD2_CAMERA_DISTANCE
+        +Vector3.new(0,WORLD2_CAMERA_HEIGHT,0)
+
+    local lookPosition =
+        root.Position+direction*WORLD2_CAMERA_LOOK_AHEAD
+        +Vector3.new(0,2,0)
+
+    camera.CFrame = CFrame.lookAt(
+        cameraPosition,lookPosition
+    )
+end
+
+-- ESP CONTÍNUO
+task.spawn(function()
+    while gui.Parent do
+        if states.PlayerESP or states.NameESP
+        or states.DistanceESP or states.HealthESP then
+
+            for _,target in ipairs(Players:GetPlayers()) do
+                updateESP(target)
+            end
+        else
+            for _,target in ipairs(Players:GetPlayers()) do
+                if target.Character then
+                    clearESP(target.Character)
+                end
+            end
+        end
+
+        task.wait(0.25)
+    end
+end)
+
+Players.PlayerRemoving:Connect(function(target)
+    if target.Character then
+        clearESP(target.Character)
+    end
+end)
+
+-- CAPTURAR DIREÇÃO DO PERSONAGEM
+local function captureStageDirection(character)
+    local root = character:WaitForChild("HumanoidRootPart",10)
+    if not root then return end
+
+    if primaryLineLocked and currentCharacter==character then
+        return
+    end
+
+    local look = root.CFrame.LookVector
+    local flat = Vector3.new(look.X,0,look.Z)
+
+    forwardDirection =
+        flat.Magnitude>0.01 and flat.Unit or Vector3.new(0,0,-1)
+
+    laneOrigin = root.Position
+    currentCharacter = character
+
+    circleCenter,circleReady = nil,false
+end
+
+-- RENASCIMENTO: MANTER O AUTO FARM LIGADO
+player.CharacterAdded:Connect(function(character)
+    local resumeAutoFarm = states.AutoFarmWorld2
+
+    world2WaitingForRespawn = resumeAutoFarm
+
+    clearPrimaryLine()
+
+    world2StartupActive = false
+    world2StartupDone = false
+    world2StartupStartedAt = nil
+
+    world2CycleStartedAt = 0
+    world2PausePosition = nil
+    world2PauseCycle = nil
+
+    world2OriginalForward = nil
+    world2OriginalAutoRotate = nil
+    world2BackwardDirection = nil
+    world2LeftDirection = nil
+    world2Character = nil
+
+    originalCollisions = {}
+    noclipCharacter = nil
+
+    circleCenter = nil
+    circleReady = false
+
+    local hum = character:WaitForChild("Humanoid",10)
+    local root = character:WaitForChild("HumanoidRootPart",10)
+
+    if hum then
+        restoreWorld2Camera(hum)
+    end
+
+    if resumeAutoFarm and hum and root and hum.Health>0 then
+        captureStageDirection(character)
+
+        world2WaitingForRespawn = false
+
+        setWorld2Status(
+            "Personagem renascido - reiniciando Auto Farm",
+            LIGHT_PINK
+        )
+    else
+        world2WaitingForRespawn = false
+
+        task.spawn(function()
+            captureStageDirection(character)
+        end)
+    end
+
+    -- REINICIA A VERIFICAÇÃO DO AUTO FARM WORLD 1.
+    lastAutoWalkEnemyCheck = 0
+    autoWalkEnemyBlocked = hasAnyWorld1StageEnemyAlive()
+    autoWalkDirection = nil
+    autoWalkCycleStartedAt = os.clock()
+    autoWalkWasBlocked = autoWalkEnemyBlocked
+
+    if states.AutoWalk and root then
+        local direction =
+            (primaryLineLocked and primaryLineDirection)
+            or forwardDirection
+            or getFlatCharacterDirections(root)
+
+        if direction and direction.Magnitude>0.01 then
+            autoWalkDirection = Vector3.new(
+                direction.X,0,direction.Z
+            ).Unit
+        else
+            autoWalkDirection = Vector3.new(0,0,-1)
+        end
+    end
+end)
+
+if player.Character then
+    task.spawn(function()
+        captureStageDirection(player.Character)
+    end)
+end
+
+local function getForwardDirection()
+    return (primaryLineLocked and primaryLineDirection)
+        or forwardDirection
+        or Vector3.new(0,0,-1)
+end
+
+-- DECLARAÇÕES ANTECIPADAS DAS ESQUIVAS.
+-- O CONTROLADOR AUTOWALK USA ESTAS REFERÊNCIAS.
+local supremeDodge
+local circularDodge
+
+-- AUTO FARM WORLD 1: CONTROLADOR INDEPENDENTE
+-- ESQUIVAS TÊM PRIORIDADE SOBRE O MOVIMENTO AUTOMÁTICO.
+RunService:BindToRenderStep(
+    "PrincesinhawAutoWalk",
+    Enum.RenderPriority.Last.Value+2,
+    function()
+        if not states.AutoWalk
+        or states.AFK
+        or states.AutoFarmWorld2 then
+            return
+        end
+
+        local character = player.Character
+        local humanoid = character
+            and character:FindFirstChildOfClass("Humanoid")
+        local root = character
+            and character:FindFirstChild("HumanoidRootPart")
+
+        if not humanoid or not root or humanoid.Health<=0 then
+            return
+        end
+
+        local now = os.clock()
+
+        -- DETECTA INIMIGOS PRÓXIMOS DO WORLD 1.
+        local combatEnemies = getWorld1CombatEnemies(root)
+
+        -- INIMIGO PRÓXIMO: A ESQUIVA ASSUME O CONTROLE.
+        if #combatEnemies>0 then
+            autoWalkEnemyBlocked = true
+            autoWalkWasBlocked = true
+
+            if states.SupremeDodge and supremeDodge then
+                supremeDodge(humanoid,root,combatEnemies)
+
+            elseif states.CircularDodge and circularDodge then
+                circularDodge(humanoid,root,combatEnemies)
+
+            else
+                stopCharacterMovement(humanoid,root)
+            end
+
+            return
+        end
+
+        -- VERIFICA OS 7 INIMIGOS WORLD 1 A CADA 1 SEGUNDO.
+        if now-lastAutoWalkEnemyCheck>=AUTO_WALK_CHECK_INTERVAL then
+            lastAutoWalkEnemyCheck = now
+            autoWalkEnemyBlocked = hasAnyWorld1StageEnemyAlive()
+        end
+
+        -- SE EXISTIR INIMIGO VIVO FORA DO ALCANCE,
+        -- O AUTO WALK CONTINUA PARADO.
+        if autoWalkEnemyBlocked then
+            autoWalkWasBlocked = true
+            stopCharacterMovement(humanoid,root)
+            return
+        end
+
+        -- QUANDO TODOS OS INIMIGOS MORREREM,
+        -- REINICIA O CICLO DE MOVIMENTO.
+        if autoWalkWasBlocked then
+            autoWalkWasBlocked = false
+            autoWalkCycleStartedAt = now
+        end
+
+        -- RECUPERA A DIREÇÃO SE NECESSÁRIO.
+        if not autoWalkDirection
+        or autoWalkDirection.Magnitude<0.01 then
+
+            local direction =
+                (primaryLineLocked and primaryLineDirection)
+                or forwardDirection
+                or getFlatCharacterDirections(root)
+                or Vector3.new(0,0,-1)
+
+            local flat = Vector3.new(
+                direction.X,0,direction.Z
+            )
+
+            if flat.Magnitude>0.01 then
+                autoWalkDirection = flat.Unit
+            else
+                autoWalkDirection = Vector3.new(0,0,-1)
+            end
+        end
+
+        -- CICLO: 1 SEGUNDO ANDANDO + 2 SEGUNDOS PARADO.
+        local elapsed = now-autoWalkCycleStartedAt
+        local cyclePosition = elapsed%AUTO_WALK_CYCLE_DURATION
+
+        if cyclePosition<AUTO_WALK_MOVE_DURATION then
+            if primaryLineLocked then
+                moveOnPrimaryLine(humanoid,root)
+            else
+                humanoid:Move(autoWalkDirection,false)
+            end
+        else
+            stopCharacterMovement(humanoid,root)
+        end
+    end
+)
+
+local function getCenterPosition(root,distance)
+    if primaryLineLocked then
+        return getLineProjection(root.Position)
+            +primaryLineDirection*(distance or 0)
+    end
+
+    local f = getForwardDirection()
+    local right = Vector3.new(-f.Z,0,f.X)
+    local origin = laneOrigin or root.Position
+    local offset = (root.Position-origin):Dot(right)
+
+    return root.Position-right*offset+f*(distance or 0)
+end
+
+-- ESQUIVA SUPREMA WORLD 1
+-- MOVIMENTO LATERAL CONTÍNUO: ESQUERDA / DIREITA.
+supremeDodge = function(humanoid,root,enemies)
+    if not humanoid or not root or #enemies==0 then
+        return
+    end
+
+    local now = os.clock()
+
+    -- Só troca o lado depois do intervalo definido.
+    if now-lastDodgeTime>=DODGE_INTERVAL then
+        lastDodgeTime = now
+        dodgeSide = -dodgeSide
+    end
+
+    -- Usa a direita real do personagem para calcular
+    -- os dois sentidos laterais no plano horizontal.
+    local right = root.CFrame.RightVector
+    right = Vector3.new(right.X,0,right.Z)
+
+    if right.Magnitude<0.01 then
+        return
+    end
+
+    right = right.Unit
+
+    -- Alterna entre esquerda e direita.
+    local direction = right*dodgeSide
+
+    -- Mantém a esquiva ativa em cada atualização do loop.
+    humanoid:Move(direction,false)
+
+    -- Salto de emergência quando algum inimigo chega perto.
+    for _,data in ipairs(enemies) do
+        if data.root
+        and data.root.Parent
+        and data.humanoid
+        and data.humanoid.Health>0 then
+
+            local distance =
+                (root.Position-data.root.Position).Magnitude
+
+            if distance<10 then
+                humanoid.Jump = true
+                break
+            end
+        end
+    end
+end
+
+-- ESQUIVA CIRCULAR WORLD 1
+circularDodge = function(humanoid,root,enemies)
+    if not humanoid or not root or #enemies==0 then
+        circleCenter = nil
+        circleReady = false
+
+        if humanoid and root then
+            stopCharacterMovement(humanoid,root)
+        end
+
+        return
+    end
+
+    local nearestData,nearestDistance = nil,math.huge
+
+    for _,data in ipairs(enemies) do
+        if data.root
+        and data.root.Parent
+        and data.humanoid
+        and data.humanoid.Health>0 then
+
+            local distance =
+                (root.Position-data.root.Position).Magnitude
+
+            if distance<nearestDistance then
+                nearestDistance = distance
+                nearestData = data
+            end
+        end
+    end
+
+    if not nearestData then
+        stopCharacterMovement(humanoid,root)
+        return
+    end
+
+    local enemyRoot = nearestData.root
+
+    local offset = root.Position-enemyRoot.Position
+    offset = Vector3.new(offset.X,0,offset.Z)
+
+    local radius = offset.Magnitude
+
+    local radial
+
+    if radius>0.05 then
+        radial = offset.Unit
+    else
+        local f = getForwardDirection()
+        radial = Vector3.new(-f.Z,0,f.X)
+
+        if radial.Magnitude<0.01 then
+            radial = Vector3.new(1,0,0)
+        end
+
+        radial = radial.Unit
+    end
+
+    local tangent = Vector3.new(-radial.Z,0,radial.X)
+
+    local correction =
+        math.clamp((CIRCLE_RADIUS-radius)*0.10,-0.8,0.8)
+
+    local movement = tangent+radial*correction
+
+    if movement.Magnitude>0.01 then
+        humanoid:Move(movement.Unit,false)
+    else
+        humanoid:Move(tangent,false)
+    end
+
+    root.CFrame = CFrame.lookAt(
+        root.Position,
+        Vector3.new(
+            enemyRoot.Position.X,
+            root.Position.Y,
+            enemyRoot.Position.Z
+        )
+    )
+end
+
+RunService:BindToRenderStep(
+    "PrincesinhawCircularMove",
+    Enum.RenderPriority.Last.Value,
+    function()
+        if not states.CircularDodge
+        or states.AFK
+        or states.AutoFarmWorld2
+        or states.AutoWalk
+        or states.SupremeDodge then
+            return
+        end
+
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+
+        if not hum or not root or hum.Health<=0 then
+            return
+        end
+
+        local enemies = getWorld1CombatEnemies(root)
+
+        circularDodge(hum,root,enemies)
+    end
+)
+
+-- PERSEGUIÇÃO DO AUTO FARM
+-- MANTIDA PARA O AUTO FARM WORLD 2.
+local function pursueEnemy(humanoid,root,enemies)
+    local nearestData,nearestDistance = nil,math.huge
+
+    for _,data in ipairs(enemies) do
+        if data.root and data.root.Parent
+        and data.humanoid and data.humanoid.Health>0 then
+
+            local distance =
+                (root.Position-data.root.Position).Magnitude
+
+            if distance<nearestDistance then
+                nearestDistance = distance
+                nearestData = data
+            end
+        end
+    end
+
+    if not nearestData then
+        stopCharacterMovement(humanoid,root)
+        return
+    end
+
+    local enemyRoot = nearestData.root
+    local difference = enemyRoot.Position-root.Position
+    local flatDifference = Vector3.new(
+        difference.X,0,difference.Z
+    )
+
+    if flatDifference.Magnitude<=ENEMY_STOP_DISTANCE then
+        stopCharacterMovement(humanoid,root)
+
+        root.CFrame = CFrame.lookAt(
+            root.Position,
+            Vector3.new(
+                enemyRoot.Position.X,
+                root.Position.Y,
+                enemyRoot.Position.Z
+            )
+        )
+
+        return
+    end
+
+    local direction = flatDifference.Unit
+    local destination =
+        enemyRoot.Position-direction*ENEMY_STOP_DISTANCE
+
+    root.CFrame = CFrame.lookAt(
+        root.Position,
+        Vector3.new(
+            enemyRoot.Position.X,
+            root.Position.Y,
+            enemyRoot.Position.Z
+        )
+    )
+
+    humanoid:Move(direction,false)
+
+    if os.clock()-(humanoid:GetAttribute("LastEnemyPath") or 0)>0.8 then
+        humanoid:SetAttribute("LastEnemyPath",os.clock())
+
+        local path = PathfindingService:CreatePath({
+            AgentRadius=2,
+            AgentHeight=5,
+            AgentCanJump=true,
+            WaypointSpacing=5
+        })
+
+        local ok = pcall(function()
+            path:ComputeAsync(root.Position,destination)
+        end)
+
+        if ok and path.Status==Enum.PathStatus.Success then
+            local waypoints = path:GetWaypoints()
+
+            if waypoints[2] then
+                if waypoints[2].Action==Enum.PathWaypointAction.Jump then
+                    humanoid.Jump = true
+                end
+
+                humanoid:MoveTo(waypoints[2].Position)
+            end
+        end
+    end
+end
+
+-- AUTO FARM WORLD 2
+-- CONTROLADOR PRESERVADO.
+RunService:BindToRenderStep(
+    "PrincesinhawWorld2Move",
+    Enum.RenderPriority.Last.Value+1,
+    function()
+        if not states.AutoFarmWorld2 then
+            return
+        end
+
+        if world2WaitingForRespawn then
+            setWorld2Status(
+                "Aguardando personagem renascer",
+                Color3.fromRGB(255,190,90)
+            )
+            return
+        end
+
+        local ok,err = pcall(function()
+            local char = player.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+
+            if not hum or not root or hum.Health<=0 then
+                setWorld2Status(
+                    "Aguardando personagem",
+                    Color3.fromRGB(255,190,90)
+                )
+                return
+            end
+
+            if states.AFK then
+                stopCharacterMovement(hum,root)
+                world2PausePosition = nil
+                world2PauseCycle = nil
+                setWorld2Status(
+                    "Pausado pelo modo AFK",
+                    Color3.fromRGB(255,190,90)
+                )
+                return
+            end
+
+            local anyAlive,waitingForNextPhase = updateDefeatPause()
+            local enemies = getAllEnemies(root)
+
+            if #enemies>0 then
+                if world2StartupActive then
+                    world2StartupStartedAt = nil
+                end
+
+                world2PausePosition = nil
+                world2PauseCycle = nil
+
+                setWorld2Status(
+                    "Perseguindo inimigo ("..
+                    math.floor(enemies[1].distance).." studs)",
+                    LIGHT_PINK
+                )
+
+                pursueEnemy(hum,root,enemies)
+                updateWorld2Camera(root)
+                return
+            end
+
+            if anyAlive then
+                if world2StartupActive then
+                    world2StartupStartedAt = nil
+                end
+
+                stopCharacterMovement(hum,root)
+
+                setWorld2Status(
+                    "Inimigo vivo fora dos 150 studs - aguardando",
+                    Color3.fromRGB(255,190,90)
+                )
+
+                updateWorld2Camera(root)
+                return
+            end
+
+            if waitingForNextPhase then
+                if world2StartupActive then
+                    world2StartupStartedAt = nil
+                end
+
+                stopCharacterMovement(hum,root)
+
+                local remaining = math.max(
+                    0,defeatPauseUntil-os.clock()
+                )
+
+                setWorld2Status(
+                    "Fase derrotada - próxima fase em "..
+                    string.format("%.1f",remaining).."s",
+                    Color3.fromRGB(150,220,255)
+                )
+
+                updateWorld2Camera(root)
+                return
+            end
+
+            if world2Character~=char then
+                world2Character = char
+
+                local base = forwardDirection
+
+                if primaryLineLocked then
+                    base = -primaryLineDirection
+                end
+
+                if not base or base.Magnitude<0.01 then
+                    base = getFlatCharacterDirections(root)
+                end
+
+                if not base or base.Magnitude<0.01 then
+                    base = Vector3.new(0,0,-1)
+                end
+
+                base = Vector3.new(base.X,0,base.Z).Unit
+
+                local actualRight = root.CFrame.RightVector
+                local actualLeft = Vector3.new(
+                    -actualRight.X,0,-actualRight.Z
+                )
+
+                if actualLeft.Magnitude<0.01 then
+                    actualLeft = Vector3.new(-1,0,0)
+                end
+
+                world2OriginalAutoRotate = hum.AutoRotate
+                world2OriginalForward = base
+                world2LeftDirection = actualLeft.Unit
+                world2BackwardDirection = WORLD2_LINE_DIRECTION
+
+                hum.AutoRotate = false
+
+                world2StartupActive = true
+                world2StartupDone = false
+                world2StartupStartedAt = nil
+
+                world2CycleStartedAt = 0
+                world2PausePosition = nil
+                world2PauseCycle = nil
+
+                clearPrimaryLine()
+            end
+
+            hum.AutoRotate = false
+
+            if world2StartupActive then
+                if not world2StartupStartedAt then
+                    world2StartupStartedAt = os.clock()
+                end
+
+                local elapsed =
+                    os.clock()-world2StartupStartedAt
+
+                if elapsed<WORLD2_INITIAL_DURATION then
+                    local direction = world2LeftDirection
+
+                    if not direction or direction.Magnitude<0.01 then
+                        direction = Vector3.new(-1,0,0)
+                    end
+
+                    local pos = root.Position
+
+                    root.CFrame = CFrame.lookAt(
+                        pos,pos+direction
+                    )
+
+                    hum:Move(direction,false)
+
+                    setWorld2Status(
+                        "Movimento inicial para esquerda: "..
+                        string.format("%.1f",elapsed).."/1,5s",
+                        LIGHT_PINK
+                    )
+
+                    updateWorld2Camera(root)
+                    return
+                end
+
+                stopCharacterMovement(hum,root)
+
+                local pointC = getWorld2CorrectedOrigin(
+                    root.Position.Y
+                )
+
+                registerPrimaryLine(
+                    pointC,WORLD2_LINE_DIRECTION
+                )
+
+                world2StartupActive = false
+                world2StartupDone = true
+
+                world2CycleStartedAt = os.clock()
+                world2PausePosition = nil
+                world2PauseCycle = nil
+            end
+
+            if world2StartupDone then
+                local cycleDuration =
+                    WORLD2_MOVE_DURATION+WORLD2_PAUSE_DURATION
+
+                local elapsed =
+                    os.clock()-world2CycleStartedAt
+
+                local cycleNumber =
+                    math.floor(elapsed/cycleDuration)
+
+                local cyclePosition = elapsed%cycleDuration
+
+                if cyclePosition<WORLD2_MOVE_DURATION then
+                    world2PausePosition = nil
+                    world2PauseCycle = nil
+
+                    local moved = moveOnPrimaryLine(hum,root)
+
+                    if moved then
+                        setWorld2Status(
+                            "Avançando em linha reta: "..
+                            string.format("%.1f",cyclePosition).."/1s",
+                            LIGHT_PINK
+                        )
+                    end
+                else
+                    if world2PauseCycle~=cycleNumber then
+                        world2PauseCycle = cycleNumber
+
+                        world2PausePosition =
+                            getLineProjection(root.Position)
+                    end
+
+                    local holdPosition =
+                        world2PausePosition or
+                        getLineProjection(root.Position)
+
+                    hum:Move(Vector3.zero,false)
+                    hum:MoveTo(holdPosition)
+
+                    local velocity = root.AssemblyLinearVelocity
+
+                    root.AssemblyLinearVelocity =
+                        Vector3.new(0,velocity.Y,0)
+
+                    root.AssemblyAngularVelocity = Vector3.zero
+
+                    local fixedPosition = Vector3.new(
+                        holdPosition.X,
+                        root.Position.Y,
+                        holdPosition.Z
+                    )
+
+                    root.CFrame = CFrame.lookAt(
+                        fixedPosition,
+                        fixedPosition+primaryLineDirection
+                    )
+
+                    setWorld2Status(
+                        "Pausa de movimento: "..
+                        string.format(
+                            "%.1f",
+                            cyclePosition-WORLD2_MOVE_DURATION
+                        ).."/2s",
+                        Color3.fromRGB(150,220,255)
+                    )
+                end
+
+                updateWorld2Camera(root)
+            end
+        end)
+
+        if not ok then
+            setWorld2Status(
+                "ERRO: "..tostring(err),
+                Color3.fromRGB(255,100,100)
+            )
+            warn("[PRINCESINHAW WORLD 2] "..tostring(err))
+        end
+    end
+)
+
+-- NOCLIP GERAL + NOCLIP EXCLUSIVO WORLD 2
+local function updateNoclip(character)
+    if noclipCharacter~=character then
+        originalCollisions = {}
+        noclipCharacter = character
+    end
+
+    local shouldNoclip =
+        states.Noclip
+        or (
+            states.AutoFarmWorld2
+            and states.AutoFarmWorld2Noclip
+        )
+
+    if shouldNoclip then
+        for _,part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if originalCollisions[part]==nil then
+                    originalCollisions[part] = part.CanCollide
+                end
+
+                part.CanCollide = false
+            end
+        end
+    else
+        for part,value in pairs(originalCollisions) do
+            if part and part.Parent then
+                part.CanCollide = value
+            end
+        end
+
+        originalCollisions = {}
+    end
+end
+
+-- GIRO
+local function updateSpin(root)
+    local spin = root:FindFirstChild("PrincesinhawSpin")
+
+    if states.Spin and not states.AutoFarmWorld2 then
+        if not spin then
+            spin = Instance.new("BodyAngularVelocity")
+            spin.Name = "PrincesinhawSpin"
+            spin.MaxTorque = Vector3.new(0,math.huge,0)
+            spin.AngularVelocity = Vector3.new(0,12,0)
+            spin.P = 5000
+            spin.Parent = root
+        end
+    elseif spin then
+        spin:Destroy()
+    end
+end
+
+-- LOOP PRINCIPAL
+-- WORLD 1: PERSEGUIÇÃO E ESQUIVA.
+-- WORLD 2: NÃO É CONTROLADO POR ESTE LOOP.
+task.spawn(function()
+    while gui.Parent do
+        task.wait(0.12)
+
+        local char = player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+
+        if not hum or not root or hum.Health<=0 then
+            continue
+        end
+
+        hum.WalkSpeed = states.Speed and WALK_SPEED or DEFAULT_SPEED
+
+        updateNoclip(char)
+        updateSpin(root)
+
+        if currentCharacter~=char or not forwardDirection then
+            captureStageDirection(char)
+        end
+
+        if states.AFK then
+            stopCharacterMovement(hum,root)
+            continue
+        end
+
+        -- O CONTROLADOR DO AUTO FARM WORLD 2 FICA INDEPENDENTE.
+        if states.AutoFarmWorld2 then
+            continue
+        end
+
+        -- O CONTROLADOR DO AUTO FARM WORLD 1 FICA INDEPENDENTE.
+        -- AS ESQUIVAS DO WORLD 1 SÃO EXECUTADAS PELO AUTOWALK.
+        if states.AutoWalk then
+            continue
+        end
+
+        -- A ESQUIVA CIRCULAR TEM CONTROLADOR PRÓPRIO.
+        if states.CircularDodge then
+            continue
+        end
+
+        -- COMBATE WORLD 1.
+        local enemies,nearest =
+            getWorld1CombatEnemies(root)
+
+        if #enemies>0 then
+
+            -- PRIORIDADE: ESQUIVA SUPREMA.
+            if states.SupremeDodge then
+                supremeDodge(hum,root,enemies)
+                continue
+            end
+
+            -- PERSEGUIR INIMIGOS.
+            if states.EnemyFollow and nearest then
+                local enemyRoot = getEnemyRoot(nearest)
+                local enemyHumanoid = getEnemyHumanoid(nearest)
+
+                if enemyRoot
+                and enemyHumanoid
+                and enemyHumanoid.Health>0 then
+
+                    local delta = enemyRoot.Position-root.Position
+                    local flat = Vector3.new(delta.X,0,delta.Z)
+
+                    if flat.Magnitude>ENEMY_STOP_DISTANCE then
+                        local direction = flat.Unit
+
+                        local destination =
+                            enemyRoot.Position
+                            -direction*ENEMY_STOP_DISTANCE
+
+                        root.CFrame = CFrame.lookAt(
+                            root.Position,
+                            Vector3.new(
+                                enemyRoot.Position.X,
+                                root.Position.Y,
+                                enemyRoot.Position.Z
+                            )
+                        )
+
+                        hum:MoveTo(destination)
+                    else
+                        stopCharacterMovement(hum,root)
+
+                        root.CFrame = CFrame.lookAt(
+                            root.Position,
+                            Vector3.new(
+                                enemyRoot.Position.X,
+                                root.Position.Y,
+                                enemyRoot.Position.Z
+                            )
+                        )
+                    end
+                else
+                    stopCharacterMovement(hum,root)
+                end
+
+                continue
+            end
+
+            stopCharacterMovement(hum,root)
+            continue
+        end
+
+        -- SEM INIMIGOS, INTERROMPE MOVIMENTOS DE COMBATE ANTIGOS.
+        if states.EnemyFollow or states.SupremeDodge then
+            stopCharacterMovement(hum,root)
+        end
+    end
+end)
+
+print("💗 PRINCESINHAW HUB carregado!")
+print("💗 Detecção W2_KappaSpearfisher ativada.")
+print("💗 Detecção exclusiva de inimigos W2_ ativada.")
+print("💗 Auto Farm World 2: esquerda 1,5s -> linha 1s -> parado 2s.")
+print("💗 Linha de caminhada deslocada 8 studs para a esquerda.")
+print("💗 Linha fixa: sem novo deslocamento ao passar de fase.")
+print("💗 Proteção contra paredes ativada.")
+print("💗 Diagnóstico do Auto Farm ativado.")
+print("💗 Noclip exclusivo do Auto Farm World 2 adicionado.")
+print("💗 Noclip geral permanece independente.")
+print("💗 Auto Farm configurado para retomar após renascimento.")
+print("💗 Auto Farm World 1: anda 1s e para 2s.")
+print("💗 World 1: verifica os 7 inimigos a cada 1 segundo.")
+print("💗 Perseguir inimigos World 1 corrigido.")
+print("💗 Esquiva Suprema: alternância lateral esquerda/direita.")
+print("💗 Esquiva Circular World 1 corrigida.")
+print("💗 Esquivas World 1 com prioridade sobre AutoWalk.")
+print("💗 World 2: mantém a detecção exclusiva W2_.")
+print("💗 Progressão bloqueada enquanto houver inimigos vivos.")
