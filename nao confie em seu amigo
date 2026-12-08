@@ -1,0 +1,1509 @@
+
+--[[
+    PRINCESINHAW UNIVERSAL ESP V7
+    BASE: PRINCESINHAW UNIVERSAL ESP V6
+    MODO: SOMENTE LEITURA PARA SCANNER E ESP
+
+    1 PORTAS       2 HIDE
+    3 BUY          4 GO DOWN
+    5 ITENS        6 INIMIGOS / NPCS
+    7 SUSPEITOS    8 JOGADORES
+    9 ILUMINACAO   0 SCANNER
+
+    V7:
+    - Detecta NPCs com aparencia de jogador
+    - Nao depende exclusivamente do nome
+    - Nao depende de palavras como Monster ou Enemy
+    - Exclui personagens reais dos jogadores
+    - Ignora Viewmodel da camera
+    - Registra caracteristicas dos NPCs
+    - Registra mudancas de nome e estrutura
+    - Mantem a deteccao de monstros da V6
+    - Highlight no Workspace
+    - Scanner somente leitura
+]]
+
+return(function()
+
+    local Players = game:GetService("Players")
+    local Workspace = game:GetService("Workspace")
+    local UserInputService = game:GetService("UserInputService")
+    local RunService = game:GetService("RunService")
+    local Lighting = game:GetService("Lighting")
+
+    local LocalPlayer = Players.LocalPlayer
+    local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+    local GUI_NAME = "PrincesinhawUniversalESP"
+
+    local old = PlayerGui:FindFirstChild(GUI_NAME)
+    if old then old:Destroy() end
+
+    local running = true
+    local refreshBusy = false
+    local scanning = false
+    local scanInterval = 0.8
+
+    local palette = {
+        background = Color3.fromRGB(255,232,244),
+        panel = Color3.fromRGB(255,247,251),
+        sidebar = Color3.fromRGB(255,220,238),
+        pink = Color3.fromRGB(255,145,195),
+        dark = Color3.fromRGB(150,55,105),
+        text = Color3.fromRGB(120,45,85),
+        muted = Color3.fromRGB(165,105,135),
+
+        door = Color3.fromRGB(255,75,85),
+        hide = Color3.fromRGB(70,155,255),
+        buy = Color3.fromRGB(255,205,55),
+        down = Color3.fromRGB(175,105,255),
+        item = Color3.fromRGB(75,220,125),
+        enemy = Color3.fromRGB(255,65,135),
+        suspect = Color3.fromRGB(255,145,35),
+        player = Color3.fromRGB(60,210,255),
+    }
+
+    local categories = {
+        Doors = {title="ESP PORTAS",color=palette.door,key="1",enabled=false},
+        Hide = {title="ESP HIDE",color=palette.hide,key="2",enabled=false},
+        Buy = {title="ESP BUY",color=palette.buy,key="3",enabled=false},
+        Down = {title="ESP GO DOWN",color=palette.down,key="4",enabled=false},
+        Items = {title="ESP ITENS",color=palette.item,key="5",enabled=false},
+        Enemies = {title="ESP INIMIGOS / NPCS",color=palette.enemy,key="6",enabled=false},
+        Suspects = {title="ESP SUSPEITOS",color=palette.suspect,key="7",enabled=false},
+        Players = {title="ESP JOGADORES",color=palette.player,key="8",enabled=false},
+    }
+
+    local categoryOrder = {
+        "Doors","Hide","Buy","Down",
+        "Items","Enemies","Suspects","Players"
+    }
+
+    local highlights = {}
+    local categoryButtons = {}
+    local report = ""
+
+    local lightingEnabled = false
+    local lightingBackup
+    local speedPercent = 0
+    local noclipEnabled = false
+    local originalCollision = {}
+
+    -- Historico de modelos observados.
+    local modelHistory = setmetatable({}, {__mode="k"})
+
+    local gui
+    local main
+    local status
+    local reportBox
+    local copyButton
+    local scanButton
+
+    local function safe(fn,fallback)
+        local ok,result = pcall(fn)
+        if ok then return result end
+        return fallback
+    end
+
+    local function lower(value)
+        return string.lower(tostring(value or ""))
+    end
+
+    local function getPlayerFromModel(model)
+        for _,plr in ipairs(Players:GetPlayers()) do
+            if plr.Character == model then
+                return plr
+            end
+        end
+        return nil
+    end
+
+    local function isPlayerModel(model)
+        return getPlayerFromModel(model) ~= nil
+    end
+
+    local function isExcluded(inst)
+        local current = inst
+
+        while current and current ~= Workspace do
+            local name = lower(current.Name)
+
+            if name == "coinshop"
+                or name == "props"
+                or name == "camera"
+                or name == "viewmodel"
+                or name == "viewmodels"
+                or name == "effects"
+                or name == "projectileeffects" then
+                return true
+            end
+
+            current = current.Parent
+        end
+
+        return false
+    end
+
+    local function rootPart(inst)
+        if not inst then return nil end
+
+        if inst:IsA("BasePart") then
+            return inst
+        end
+
+        if inst:IsA("Model") then
+            return inst.PrimaryPart
+                or inst:FindFirstChild("HumanoidRootPart",true)
+                or inst:FindFirstChild("UpperTorso",true)
+                or inst:FindFirstChild("Torso",true)
+                or inst:FindFirstChildWhichIsA("BasePart",true)
+        end
+
+        if inst:IsA("Tool") then
+            return inst:FindFirstChildWhichIsA("BasePart",true)
+        end
+
+        return nil
+    end
+
+    local function getHumanoid(model)
+        return model:FindFirstChildOfClass("Humanoid")
+    end
+
+    local function getAnimatorController(model)
+        return model:FindFirstChildWhichIsA(
+            "AnimationController",true)
+    end
+
+    local function getAttributes(model)
+        return safe(function()
+            return model:GetAttributes()
+        end,{})
+    end
+
+    local function hasAttributeInParents(inst,accepted)
+        local current = inst
+
+        for _ = 1,8 do
+            if not current then break end
+
+            for name,value in pairs(getAttributes(current)) do
+                if accepted[lower(name)] and value == true then
+                    return true
+                end
+            end
+
+            current = current.Parent
+        end
+
+        return false
+    end
+
+    local enemyAttributes = {
+        enemy=true,
+        hostile=true,
+        boss=true,
+        isenemy=true,
+        isboss=true,
+        npc=true,
+        isnpc=true,
+    }
+
+    local pickupAttributes = {
+        collectible=true,
+        collectable=true,
+        ispickup=true,
+        pickup=true,
+        canpickup=true,
+        cancollect=true,
+        loot=true,
+    }
+
+    local enemyWords = {
+        "enemy","inimigo","monster","monstro","boss",
+        "hostile","bandit","zombie","demon","guard",
+        "soldier","mob","creature","minion","villain",
+        "aggressive","beast","enemies"
+    }
+
+    local function hasEnemyName(model)
+        local name = lower(model.Name)
+
+        for _,word in ipairs(enemyWords) do
+            if string.find(name,word,1,true) then
+                return true
+            end
+        end
+
+        return false
+    end
+
+    -- SUSPEITO: REGRA ORIGINAL
+
+    local function classifySuspect(model)
+        if not model or not model:IsA("Model") then
+            return false
+        end
+
+        if model == LocalPlayer.Character
+            or isPlayerModel(model)
+            or isExcluded(model) then
+            return false
+        end
+
+        local hidden = false
+        local skinned = false
+
+        local function inspect(obj)
+            for name,value in pairs(getAttributes(obj)) do
+                local key = lower(name)
+
+                if key == "state"
+                    and lower(value) == "hidden" then
+                    hidden = true
+                elseif key == "skinned"
+                    and value == true then
+                    skinned = true
+                end
+            end
+        end
+
+        inspect(model)
+
+        for _,obj in ipairs(model:GetDescendants()) do
+            inspect(obj)
+
+            if hidden and skinned then
+                return true
+            end
+        end
+
+        return hidden and skinned
+    end
+
+    -- CANDIDATO NPC:
+    -- Inclui modelos humanoides que parecem jogadores.
+    -- Nao usa o nome como requisito.
+
+    local function isNPCCandidate(model)
+        if not model or not model:IsA("Model") then
+            return false
+        end
+
+        if model == LocalPlayer.Character
+            or isPlayerModel(model)
+            or isExcluded(model) then
+            return false
+        end
+
+        if not rootPart(model) then
+            return false
+        end
+
+        local humanoid = getHumanoid(model)
+        local controller = getAnimatorController(model)
+
+        if humanoid or controller then
+            return true
+        end
+
+        return false
+    end
+
+    -- CLASSIFICACAO DE INIMIGO
+    -- Nome conhecido ou atributo de inimigo:
+    -- identifica diretamente.
+    -- NPC humanoide desconhecido:
+    -- entra como candidato para nao perder a forma disfarçada.
+
+    local function classifyEnemy(model)
+        if not model or not model:IsA("Model") then
+            return false
+        end
+
+        if isPlayerModel(model)
+            or model == LocalPlayer.Character
+            or isExcluded(model) then
+            return false
+        end
+
+        if classifySuspect(model) then
+            return false
+        end
+
+        if hasAttributeInParents(model,enemyAttributes) then
+            return true
+        end
+
+        if hasEnemyName(model) then
+            return isNPCCandidate(model)
+        end
+
+        return isNPCCandidate(model)
+    end
+
+    local function candidateFrom(inst)
+        local current = inst
+
+        while current and current ~= Workspace do
+            if current:IsA("Tool") or current:IsA("Model") then
+                return current
+            end
+            current = current.Parent
+        end
+
+        if inst and inst:IsA("BasePart") then
+            return inst
+        end
+
+        return nil
+    end
+
+    local function categoryForPrompt(prompt)
+        local action = lower(prompt.ActionText)
+        action = action:gsub("^%s+",""):gsub("%s+$","")
+
+        if action == "open" or action == "close" then
+            return "Doors"
+        elseif action == "hide" then
+            return "Hide"
+        elseif action == "go down" or action == "go down!" then
+            return "Down"
+        elseif action == "buy"
+            or string.sub(action,1,4) == "buy " then
+            return "Buy"
+        elseif action == "pick up"
+            or action == "pickup"
+            or action == "collect"
+            or action == "grab"
+            or action == "take"
+            or action == "loot"
+            or action == "pegar"
+            or action == "coletar"
+            or action == "recolher"
+            or action == "obter"
+            or action == "claim" then
+            return "Items"
+        end
+
+        return nil
+    end
+
+    -- INTERFACE
+
+    gui = Instance.new("ScreenGui")
+    gui.Name = GUI_NAME
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.Parent = PlayerGui
+
+    main = Instance.new("Frame")
+    main.Name = "Main"
+    main.Size = UDim2.fromOffset(560,460)
+    main.Position = UDim2.new(0,35,0.18,0)
+    main.BackgroundColor3 = palette.background
+    main.BorderSizePixel = 0
+    main.Parent = gui
+    Instance.new("UICorner",main).CornerRadius = UDim.new(0,14)
+
+    local mainStroke = Instance.new("UIStroke")
+    mainStroke.Color = palette.pink
+    mainStroke.Thickness = 2
+    mainStroke.Parent = main
+
+    local top = Instance.new("Frame")
+    top.Size = UDim2.new(1,0,0,42)
+    top.BackgroundColor3 = Color3.fromRGB(255,215,235)
+    top.BorderSizePixel = 0
+    top.Parent = main
+    Instance.new("UICorner",top).CornerRadius = UDim.new(0,14)
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1,-150,1,0)
+    title.Position = UDim2.fromOffset(12,0)
+    title.BackgroundTransparency = 1
+    title.Text = "PRINCESINHAW UNIVERSAL ESP V7 💗"
+    title.TextColor3 = palette.dark
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 15
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = top
+
+    local function makeButton(parent,name,text,size,pos,color)
+        local button = Instance.new("TextButton")
+        button.Name = name
+        button.Size = size
+        button.Position = pos
+        button.BackgroundColor3 = color
+            or Color3.fromRGB(255,190,220)
+        button.TextColor3 = palette.text
+        button.Font = Enum.Font.GothamBold
+        button.TextSize = 11
+        button.Text = text
+        button.AutoButtonColor = true
+        button.Parent = parent
+        Instance.new("UICorner",button).CornerRadius = UDim.new(0,8)
+        return button
+    end
+
+    local minimize = makeButton(top,"Minimize","—",
+        UDim2.fromOffset(32,28),UDim2.new(1,-108,0,7))
+
+    local smaller = makeButton(top,"Smaller","−",
+        UDim2.fromOffset(30,28),UDim2.new(1,-72,0,7))
+
+    local larger = makeButton(top,"Larger","+",
+        UDim2.fromOffset(30,28),UDim2.new(1,-38,0,7))
+
+    local sidebar = Instance.new("Frame")
+    sidebar.Size = UDim2.new(0,138,1,-52)
+    sidebar.Position = UDim2.fromOffset(8,48)
+    sidebar.BackgroundColor3 = palette.sidebar
+    sidebar.BorderSizePixel = 0
+    sidebar.Parent = main
+    Instance.new("UICorner",sidebar).CornerRadius = UDim.new(0,10)
+
+    local content = Instance.new("Frame")
+    content.Size = UDim2.new(1,-158,1,-58)
+    content.Position = UDim2.fromOffset(150,50)
+    content.BackgroundColor3 = palette.panel
+    content.BorderSizePixel = 0
+    content.Parent = main
+    Instance.new("UICorner",content).CornerRadius = UDim.new(0,10)
+
+    local pageTitle = Instance.new("TextLabel")
+    pageTitle.Size = UDim2.new(1,-20,0,34)
+    pageTitle.Position = UDim2.fromOffset(10,5)
+    pageTitle.BackgroundTransparency = 1
+    pageTitle.Text = "ESP AUTOMATICO"
+    pageTitle.TextColor3 = palette.dark
+    pageTitle.Font = Enum.Font.GothamBold
+    pageTitle.TextSize = 14
+    pageTitle.TextXAlignment = Enum.TextXAlignment.Left
+    pageTitle.Parent = content
+
+    status = Instance.new("TextLabel")
+    status.Size = UDim2.new(1,-20,0,24)
+    status.Position = UDim2.new(0,10,1,-29)
+    status.BackgroundTransparency = 1
+    status.Text = "Monitoramento automatico ativo 💗"
+    status.TextColor3 = palette.muted
+    status.Font = Enum.Font.Gotham
+    status.TextSize = 10
+    status.TextXAlignment = Enum.TextXAlignment.Left
+    status.Parent = content
+
+    local pages = {}
+
+    local function createPage(name)
+        local page = Instance.new("Frame")
+        page.Name = name.."Page"
+        page.Size = UDim2.new(1,-16,1,-70)
+        page.Position = UDim2.fromOffset(8,42)
+        page.BackgroundTransparency = 1
+        page.Visible = false
+        page.Parent = content
+        pages[name] = page
+        return page
+    end
+
+    local espPage = createPage("ESP")
+    local visualPage = createPage("Visual")
+    local movementPage = createPage("Movimento")
+    local scannerPage = createPage("Scanner")
+
+    local function addSidebarButton(name,text,y)
+        local b = makeButton(sidebar,name,text,
+            UDim2.new(1,-12,0,36),UDim2.fromOffset(6,y))
+        b.TextSize = 12
+        return b
+    end
+
+    local tabESP = addSidebarButton("TabESP","✦ ESP",8)
+    local tabVisual = addSidebarButton("TabVisual","☼ VISUAL",50)
+    local tabMove = addSidebarButton("TabMove","➤ MOVIMENTO",92)
+    local tabScanner = addSidebarButton("TabScanner","⌕ SCANNER",134)
+
+    local function showTab(name)
+        for key,page in pairs(pages) do
+            page.Visible = key == name
+        end
+
+        pageTitle.Text =
+            name == "ESP" and "ESP AUTOMATICO"
+            or name == "Visual" and "ILUMINACAO"
+            or name == "Scanner" and "SCANNER DE NPCS"
+            or "MOVIMENTO"
+    end
+
+    tabESP.Activated:Connect(function() showTab("ESP") end)
+    tabVisual.Activated:Connect(function() showTab("Visual") end)
+    tabMove.Activated:Connect(function() showTab("Movimento") end)
+    tabScanner.Activated:Connect(function() showTab("Scanner") end)
+
+    showTab("ESP")
+
+    -- CATEGORIAS
+
+    for index,key in ipairs(categoryOrder) do
+        local info = categories[key]
+
+        local button = makeButton(
+            espPage,key.."Toggle",
+            info.title.." ["..info.key.."]: DESLIGADO",
+            UDim2.new(1,-16,0,36),
+            UDim2.fromOffset(8,2+((index-1)*40)),
+            info.color
+        )
+
+        button.TextColor3 = Color3.fromRGB(65,45,60)
+        categoryButtons[key] = button
+    end
+
+    -- SCANNER
+
+    scanButton = makeButton(scannerPage,"ScanButton",
+        "0 - INICIAR SCAN",
+        UDim2.new(0.48,0,0,34),
+        UDim2.fromOffset(4,2),
+        Color3.fromRGB(225,145,190))
+
+    copyButton = makeButton(scannerPage,"CopyButton",
+        "COPIAR RELATORIO",
+        UDim2.new(0.48,0,0,34),
+        UDim2.new(0.52,-2,0,2),
+        Color3.fromRGB(190,125,175))
+
+    reportBox = Instance.new("TextBox")
+    reportBox.Name = "ScannerReport"
+    reportBox.Size = UDim2.new(1,-8,1,-48)
+    reportBox.Position = UDim2.fromOffset(4,42)
+    reportBox.BackgroundColor3 = Color3.fromRGB(255,250,253)
+    reportBox.TextColor3 = palette.text
+    reportBox.Font = Enum.Font.Code
+    reportBox.TextSize = 11
+    reportBox.TextXAlignment = Enum.TextXAlignment.Left
+    reportBox.TextYAlignment = Enum.TextYAlignment.Top
+    reportBox.TextWrapped = true
+    reportBox.MultiLine = true
+    reportBox.ClearTextOnFocus = false
+    reportBox.TextEditable = true
+    reportBox.Text = "PRINCESINHAW SCANNER V7\nAperte 0 para iniciar."
+    reportBox.Parent = scannerPage
+    Instance.new("UICorner",reportBox).CornerRadius = UDim.new(0,8)
+
+    -- ILUMINACAO
+
+    local lightButton = makeButton(visualPage,"LightingToggle",
+        "ILUMINAR CENARIO [9]: DESLIGADO",
+        UDim2.new(1,-16,0,40),
+        UDim2.fromOffset(8,8),
+        Color3.fromRGB(255,225,150))
+
+    -- VELOCIDADE
+
+    local speedTitle = Instance.new("TextLabel")
+    speedTitle.Size = UDim2.new(1,-16,0,28)
+    speedTitle.Position = UDim2.fromOffset(8,8)
+    speedTitle.BackgroundTransparency = 1
+    speedTitle.Text = "VELOCIDADE: +0%"
+    speedTitle.TextColor3 = palette.dark
+    speedTitle.Font = Enum.Font.GothamBold
+    speedTitle.TextSize = 13
+    speedTitle.TextXAlignment = Enum.TextXAlignment.Left
+    speedTitle.Parent = movementPage
+
+    local speedTrack = Instance.new("Frame")
+    speedTrack.Size = UDim2.new(1,-30,0,10)
+    speedTrack.Position = UDim2.fromOffset(15,48)
+    speedTrack.BackgroundColor3 = Color3.fromRGB(240,205,225)
+    speedTrack.BorderSizePixel = 0
+    speedTrack.Parent = movementPage
+    Instance.new("UICorner",speedTrack).CornerRadius = UDim.new(1,0)
+
+    local speedFill = Instance.new("Frame")
+    speedFill.Size = UDim2.new(0,0,1,0)
+    speedFill.BackgroundColor3 = palette.pink
+    speedFill.BorderSizePixel = 0
+    speedFill.Parent = speedTrack
+    Instance.new("UICorner",speedFill).CornerRadius = UDim.new(1,0)
+
+    local speedKnob = Instance.new("TextButton")
+    speedKnob.Size = UDim2.fromOffset(20,20)
+    speedKnob.AnchorPoint = Vector2.new(0.5,0.5)
+    speedKnob.Position = UDim2.new(0,0,0.5,0)
+    speedKnob.BackgroundColor3 = palette.dark
+    speedKnob.Text = ""
+    speedKnob.Parent = speedTrack
+    Instance.new("UICorner",speedKnob).CornerRadius = UDim.new(1,0)
+
+    local speedHint = Instance.new("TextLabel")
+    speedHint.Size = UDim2.new(1,-16,0,22)
+    speedHint.Position = UDim2.fromOffset(8,68)
+    speedHint.BackgroundTransparency = 1
+    speedHint.Text = "Arraste para regular de 0% ate +50%"
+    speedHint.TextColor3 = palette.muted
+    speedHint.Font = Enum.Font.Gotham
+    speedHint.TextSize = 10
+    speedHint.TextXAlignment = Enum.TextXAlignment.Left
+    speedHint.Parent = movementPage
+
+    local function applySpeed()
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+        if hum then
+            local base = hum:GetAttribute("PrincesinhawBaseSpeed")
+
+            if not base then
+                base = hum.WalkSpeed
+                hum:SetAttribute("PrincesinhawBaseSpeed",base)
+            end
+
+            hum.WalkSpeed = base*(1+speedPercent/100)
+        end
+
+        speedTitle.Text = "VELOCIDADE: +"..speedPercent.."%"
+        speedFill.Size = UDim2.new(speedPercent/50,0,1,0)
+        speedKnob.Position = UDim2.new(speedPercent/50,0,0.5,0)
+    end
+
+    local adjustingSpeed = false
+
+    local function setSpeedFromX(x)
+        local width = math.max(1,speedTrack.AbsoluteSize.X)
+        local relative = math.clamp(
+            (x-speedTrack.AbsolutePosition.X)/width,0,1)
+
+        speedPercent = math.floor(relative*50+0.5)
+        applySpeed()
+    end
+
+    speedTrack.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            adjustingSpeed = true
+            setSpeedFromX(input.Position.X)
+        end
+    end)
+
+    speedKnob.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            adjustingSpeed = true
+            setSpeedFromX(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if adjustingSpeed and (
+            input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            setSpeedFromX(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            adjustingSpeed = false
+        end
+    end)
+
+    -- NOCLIP
+
+    local noclipButton = makeButton(movementPage,"NoclipToggle",
+        "NOCLIP: DESLIGADO",
+        UDim2.new(1,-16,0,40),
+        UDim2.fromOffset(8,112),
+        Color3.fromRGB(220,190,255))
+
+    -- ARRASTAR
+
+    local dragging = false
+    local dragInput
+    local dragStart
+    local startPos
+
+    top.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
+
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+
+    top.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position-dragStart
+
+            main.Position = UDim2.new(
+                startPos.X.Scale,startPos.X.Offset+delta.X,
+                startPos.Y.Scale,startPos.Y.Offset+delta.Y)
+        end
+    end)
+
+    -- MINIMIZAR
+
+    local minimizedIcon = makeButton(gui,"RestoreHub","👑",
+        UDim2.fromOffset(48,48),
+        UDim2.new(0,20,0.5,0),
+        Color3.fromRGB(255,190,220))
+
+    minimizedIcon.TextSize = 22
+    minimizedIcon.Visible = false
+
+    minimize.Activated:Connect(function()
+        main.Visible = false
+        minimizedIcon.Visible = true
+    end)
+
+    minimizedIcon.Activated:Connect(function()
+        main.Visible = true
+        minimizedIcon.Visible = false
+    end)
+
+    -- REDIMENSIONAR
+
+    local scale = 1
+
+    local function applyScale()
+        main.Size = UDim2.fromOffset(
+            math.floor(560*scale),
+            math.floor(460*scale))
+    end
+
+    smaller.Activated:Connect(function()
+        scale = math.max(0.75,scale-0.1)
+        applyScale()
+    end)
+
+    larger.Activated:Connect(function()
+        scale = math.min(1.35,scale+0.1)
+        applyScale()
+    end)
+
+    -- HIGHLIGHT
+
+    local function removeHighlight(inst)
+        local data = highlights[inst]
+        if not data then return end
+
+        safe(function()
+            if data.highlight then data.highlight:Destroy() end
+            if data.billboard then data.billboard:Destroy() end
+        end)
+
+        highlights[inst] = nil
+    end
+
+    local function addHighlight(inst,category)
+        if not inst or not inst.Parent or isExcluded(inst) then
+            return false
+        end
+
+        local info = categories[category]
+        if not info then return false end
+
+        local part = rootPart(inst)
+
+        if not part then
+            return false
+        end
+
+        local existing = highlights[inst]
+
+        if existing and existing.category ~= category then
+            removeHighlight(inst)
+            existing = nil
+        end
+
+        if existing and (
+            not existing.highlight
+            or not existing.highlight.Parent
+        ) then
+            removeHighlight(inst)
+            existing = nil
+        end
+
+        if existing then
+            existing.highlight.Adornee = inst
+            existing.highlight.FillColor = info.color
+            existing.highlight.OutlineColor = info.color
+            existing.highlight.Enabled = info.enabled
+
+            if existing.billboard then
+                existing.billboard.Adornee = part
+                existing.billboard.Enabled = info.enabled
+                existing.label.TextColor3 = info.color
+                existing.label.Text = info.title.."\n"..inst.Name
+            end
+
+            return true
+        end
+
+        local h = Instance.new("Highlight")
+        h.Name = "PrincesinhawESP_"..category
+        h.Adornee = inst
+        h.FillColor = info.color
+        h.OutlineColor = info.color
+        h.FillTransparency = 0.72
+        h.OutlineTransparency = 0
+        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        h.Enabled = info.enabled
+        h.Parent = Workspace
+
+        local bill = Instance.new("BillboardGui")
+        bill.Name = "PrincesinhawESP_Label"
+        bill.Adornee = part
+        bill.Size = UDim2.fromOffset(190,34)
+        bill.StudsOffset = Vector3.new(0,3,0)
+        bill.AlwaysOnTop = true
+        bill.MaxDistance = 2000
+        bill.Enabled = info.enabled
+        bill.Parent = gui
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.fromScale(1,1)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = info.color
+        label.TextStrokeColor3 = Color3.fromRGB(20,15,25)
+        label.TextStrokeTransparency = 0.12
+        label.Font = Enum.Font.GothamBold
+        label.TextSize = 11
+        label.Text = info.title.."\n"..inst.Name
+        label.Parent = bill
+
+        highlights[inst] = {
+            highlight = h,
+            billboard = bill,
+            label = label,
+            category = category
+        }
+
+        return true
+    end
+
+    -- REGISTRO DE CARACTERISTICAS DOS NPCS
+
+    local function getModelSignature(model)
+        local humanoid = getHumanoid(model)
+        local controller = getAnimatorController(model)
+        local partCount = 0
+        local accessoryCount = 0
+        local meshCount = 0
+
+        for _,obj in ipairs(model:GetDescendants()) do
+            if obj:IsA("BasePart") then
+                partCount += 1
+            elseif obj:IsA("Accessory") then
+                accessoryCount += 1
+            elseif obj:IsA("SpecialMesh") or obj:IsA("MeshPart") then
+                meshCount += 1
+            end
+        end
+
+        local root = rootPart(model)
+        local position = root and root.Position or Vector3.zero
+
+        return {
+            name = model.Name,
+            class = model.ClassName,
+            parts = partCount,
+            accessories = accessoryCount,
+            meshes = meshCount,
+            humanoid = humanoid ~= nil,
+            controller = controller ~= nil,
+            position = position,
+            health = humanoid and humanoid.Health or nil,
+            maxHealth = humanoid and humanoid.MaxHealth or nil,
+            attributes = getAttributes(model),
+        }
+    end
+
+    local function recordModel(model)
+        local signature = getModelSignature(model)
+        local previous = modelHistory[model]
+
+        local changed = false
+
+        if previous then
+            changed =
+                previous.name ~= signature.name
+                or previous.parts ~= signature.parts
+                or previous.accessories ~= signature.accessories
+                or previous.meshes ~= signature.meshes
+                or previous.humanoid ~= signature.humanoid
+                or previous.controller ~= signature.controller
+        end
+
+        modelHistory[model] = signature
+
+        return signature,previous,changed
+    end
+
+    -- SCANNER
+
+    local function runScanner()
+        if scanning then return end
+
+        scanning = true
+        status.Text = "Analisando NPCs e transformacoes..."
+        reportBox.Text = "ESCANEANDO..."
+
+        task.spawn(function()
+
+            local success,result = pcall(function()
+
+                local lines = {}
+
+                local function addLine(value)
+                    if #lines < 1800 then
+                        lines[#lines+1] = tostring(value)
+                    end
+                end
+
+                local suspects = 0
+                local enemies = 0
+                local otherNPCs = 0
+                local playersCount = #Players:GetPlayers()
+                local candidates = {}
+
+                addLine("PRINCESINHAW SCANNER V7")
+                addLine("MODO: SOMENTE LEITURA")
+                addLine("HORARIO: "..os.date("%H:%M:%S"))
+                addLine("JOGADORES REAIS: "..playersCount)
+                addLine("")
+                addLine("========== SUSPEITOS ==========")
+
+                local all = Workspace:GetDescendants()
+
+                for index,obj in ipairs(all) do
+
+                    if obj:IsA("Model")
+                        and not isPlayerModel(obj)
+                        and obj ~= LocalPlayer.Character
+                        and not isExcluded(obj) then
+
+                        if classifySuspect(obj) then
+                            suspects += 1
+
+                            addLine("")
+                            addLine("SUSPEITO: "..obj:GetFullName())
+                            addLine("State = Hidden")
+                            addLine("Skinned = true")
+                        end
+                    end
+
+                    if index % 500 == 0 then
+                        task.wait()
+                    end
+                end
+
+                addLine("")
+                addLine("========== NPCS / INIMIGOS ==========")
+
+                for _,obj in ipairs(all) do
+                    if obj:IsA("Model")
+                        and isNPCCandidate(obj) then
+
+                        local signature,previous,changed = recordModel(obj)
+
+                        candidates[#candidates+1] = obj
+
+                        if classifyEnemy(obj) then
+                            enemies += 1
+                        else
+                            otherNPCs += 1
+                        end
+
+                        addLine("")
+                        addLine("CANDIDATO: "..obj:GetFullName())
+                        addLine("NOME ATUAL: "..signature.name)
+                        addLine("PECAS: "..signature.parts)
+                        addLine("ACESSORIOS: "..signature.accessories)
+                        addLine("MALHAS: "..signature.meshes)
+                        addLine("HUMANOID: "..tostring(signature.humanoid))
+                        addLine("ANIMATION CONTROLLER: "
+                            ..tostring(signature.controller))
+                        addLine("POSICAO: "..tostring(signature.position))
+
+                        if signature.health then
+                            addLine("VIDA: "..tostring(signature.health)
+                                .." / "..tostring(signature.maxHealth))
+                        end
+
+                        if previous then
+                            addLine("NOME ANTERIOR: "..previous.name)
+                            addLine("PECAS ANTERIORES: "..previous.parts)
+                        end
+
+                        if changed then
+                            addLine("ALERTA: ESTRUTURA OU NOME ALTERADO")
+                        end
+
+                        for key,value in pairs(signature.attributes) do
+                            addLine("ATRIBUTO "..tostring(key)
+                                .." = "..tostring(value))
+                        end
+                    end
+                end
+
+                addLine("")
+                addLine("========== RESUMO ==========")
+                addLine("SUSPEITOS: "..suspects)
+                addLine("NPCS CANDIDATOS: "..#candidates)
+                addLine("INIMIGOS / NPCS: "..enemies)
+                addLine("OUTROS CANDIDATOS: "..otherNPCs)
+                addLine("")
+                addLine("REGRA V7:")
+                addLine("Nao depende do nome para detectar NPC humanoide.")
+                addLine("Personagens reais dos jogadores sao excluidos.")
+                addLine("Modelos observados ficam registrados para comparacao.")
+                addLine("FIM DO SCAN.")
+
+                return table.concat(lines,"\n")
+            end)
+
+            if success then
+                report = result
+
+                if #report > 45000 then
+                    report = string.sub(report,1,45000)
+                        .."\n[RELATORIO LIMITADO]"
+                end
+
+                reportBox.Text = report
+                status.Text = "Scan V7 concluido!"
+
+            else
+                report = "ERRO NO SCAN:\n"..tostring(result)
+                reportBox.Text = report
+                status.Text = "Erro no scanner"
+            end
+
+            scanning = false
+        end)
+    end
+
+    local function copyReport()
+        if report == "" then
+            status.Text = "Faca um scan primeiro!"
+            return
+        end
+
+        local copied = false
+
+        if type(setclipboard) == "function" then
+            copied = safe(function()
+                setclipboard(report)
+                return true
+            end,false)
+        end
+
+        if not copied and type(toclipboard) == "function" then
+            copied = safe(function()
+                toclipboard(report)
+                return true
+            end,false)
+        end
+
+        if copied then
+            status.Text = "Relatorio copiado!"
+            copyButton.Text = "COPIADO!"
+
+            task.delay(1.5,function()
+                if copyButton and copyButton.Parent then
+                    copyButton.Text = "COPIAR RELATORIO"
+                end
+            end)
+        else
+            reportBox:CaptureFocus()
+            reportBox.CursorPosition = 1
+            status.Text = "Selecione o texto e use Ctrl+C."
+        end
+    end
+
+    scanButton.Activated:Connect(runScanner)
+    copyButton.Activated:Connect(copyReport)
+
+    -- ATIVAR CATEGORIAS
+
+    local function toggleCategory(key)
+        local info = categories[key]
+        if not info then return end
+
+        info.enabled = not info.enabled
+
+        local button = categoryButtons[key]
+
+        if button then
+            button.Text = info.title.." ["..info.key.."]: "
+                ..(info.enabled and "LIGADO" or "DESLIGADO")
+        end
+
+        for _,data in pairs(highlights) do
+            if data.category == key and data.highlight then
+                data.highlight.Enabled = info.enabled
+
+                if data.billboard then
+                    data.billboard.Enabled = info.enabled
+                end
+            end
+        end
+
+        status.Text = info.title
+            ..(info.enabled and " ativado" or " desativado")
+
+        if info.enabled then
+            task.defer(function()
+                if not running then return end
+
+                if key == "Suspects" then
+                    for _,obj in ipairs(Workspace:GetDescendants()) do
+                        if obj:IsA("Model") and classifySuspect(obj) then
+                            addHighlight(obj,"Suspects")
+                        end
+                    end
+
+                elseif key == "Enemies" then
+                    for _,obj in ipairs(Workspace:GetDescendants()) do
+                        if obj:IsA("Model") and classifyEnemy(obj) then
+                            addHighlight(obj,"Enemies")
+                        end
+                    end
+                end
+            end)
+        end
+    end
+
+    for key,button in pairs(categoryButtons) do
+        button.Activated:Connect(function()
+            toggleCategory(key)
+        end)
+    end
+
+    -- ILUMINACAO
+
+    local function toggleLighting()
+        lightingEnabled = not lightingEnabled
+
+        if lightingEnabled then
+            lightingBackup = {
+                Brightness=Lighting.Brightness,
+                ClockTime=Lighting.ClockTime,
+                Ambient=Lighting.Ambient,
+                OutdoorAmbient=Lighting.OutdoorAmbient,
+                GlobalShadows=Lighting.GlobalShadows,
+                FogEnd=Lighting.FogEnd
+            }
+
+            Lighting.Brightness = 3
+            Lighting.ClockTime = 14
+            Lighting.Ambient = Color3.fromRGB(190,190,205)
+            Lighting.OutdoorAmbient = Color3.fromRGB(180,180,195)
+            Lighting.GlobalShadows = false
+            Lighting.FogEnd = 100000
+
+        elseif lightingBackup then
+            for property,value in pairs(lightingBackup) do
+                pcall(function()
+                    Lighting[property] = value
+                end)
+            end
+        end
+
+        lightButton.Text = "ILUMINAR CENARIO [9]: "
+            ..(lightingEnabled and "LIGADO" or "DESLIGADO")
+
+        status.Text = lightingEnabled
+            and "Iluminacao ativada"
+            or "Iluminacao original restaurada"
+    end
+
+    lightButton.Activated:Connect(toggleLighting)
+
+    -- NOCLIP
+
+    local function toggleNoclip()
+        noclipEnabled = not noclipEnabled
+
+        noclipButton.Text = "NOCLIP: "
+            ..(noclipEnabled and "LIGADO" or "DESLIGADO")
+
+        status.Text = noclipEnabled
+            and "Noclip ativado"
+            or "Noclip desativado"
+
+        if not noclipEnabled then
+            for part,oldValue in pairs(originalCollision) do
+                if part and part.Parent then
+                    part.CanCollide = oldValue
+                end
+            end
+
+            table.clear(originalCollision)
+        end
+    end
+
+    noclipButton.Activated:Connect(toggleNoclip)
+
+    -- TECLAS
+
+    local keyActions = {
+        [Enum.KeyCode.One]="Doors",
+        [Enum.KeyCode.KeypadOne]="Doors",
+        [Enum.KeyCode.Two]="Hide",
+        [Enum.KeyCode.KeypadTwo]="Hide",
+        [Enum.KeyCode.Three]="Buy",
+        [Enum.KeyCode.KeypadThree]="Buy",
+        [Enum.KeyCode.Four]="Down",
+        [Enum.KeyCode.KeypadFour]="Down",
+        [Enum.KeyCode.Five]="Items",
+        [Enum.KeyCode.KeypadFive]="Items",
+        [Enum.KeyCode.Six]="Enemies",
+        [Enum.KeyCode.KeypadSix]="Enemies",
+        [Enum.KeyCode.Seven]="Suspects",
+        [Enum.KeyCode.KeypadSeven]="Suspects",
+        [Enum.KeyCode.Eight]="Players",
+        [Enum.KeyCode.KeypadEight]="Players",
+    }
+
+    UserInputService.InputBegan:Connect(function(input,gameProcessed)
+        if gameProcessed or UserInputService:GetFocusedTextBox() then
+            return
+        end
+
+        local category = keyActions[input.KeyCode]
+
+        if category then
+            toggleCategory(category)
+            return
+        end
+
+        if input.KeyCode == Enum.KeyCode.Nine
+            or input.KeyCode == Enum.KeyCode.KeypadNine then
+            toggleLighting()
+
+        elseif input.KeyCode == Enum.KeyCode.Zero
+            or input.KeyCode == Enum.KeyCode.KeypadZero then
+            runScanner()
+        end
+    end)
+
+    -- MONITORAMENTO AUTOMATICO
+
+    local function refreshESP()
+        if refreshBusy or not running then return end
+
+        refreshBusy = true
+
+        task.spawn(function()
+
+            local seen = {}
+            local totalCount = 0
+            local enemyCount = 0
+            local suspectCount = 0
+
+            local ok,err = pcall(function()
+
+                local all = Workspace:GetDescendants()
+                totalCount = #all
+
+                for index,inst in ipairs(all) do
+                    if not running then break end
+
+                    if inst:IsA("ProximityPrompt") then
+                        local cat = categoryForPrompt(inst)
+
+                        if cat then
+                            local candidate = candidateFrom(inst.Parent)
+
+                            if candidate and not isExcluded(candidate)
+                                and not seen[candidate] then
+                                seen[candidate] = cat
+                            end
+                        end
+                    end
+
+                    if inst:IsA("Model") then
+
+                        if classifySuspect(inst) then
+                            seen[inst] = "Suspects"
+                            suspectCount += 1
+
+                        elseif classifyEnemy(inst) then
+                            seen[inst] = "Enemies"
+                            enemyCount += 1
+
+                            recordModel(inst)
+                        end
+                    end
+
+                    if inst:IsA("Tool") and not isExcluded(inst) then
+                        if not seen[inst] then
+                            seen[inst] = "Items"
+                        end
+                    end
+
+                    if hasAttributeInParents(inst,pickupAttributes)
+                        and (inst:IsA("Model")
+                        or inst:IsA("BasePart")
+                        or inst:IsA("Tool")) then
+
+                        if not isExcluded(inst) and not seen[inst] then
+                            seen[inst] = "Items"
+                        end
+                    end
+
+                    if index % 350 == 0 then
+                        task.wait()
+                    end
+                end
+
+                -- JOGADORES REAIS
+
+                for _,plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= LocalPlayer then
+                        local character = plr.Character
+
+                        if character and character.Parent then
+                            seen[character] = "Players"
+                        end
+                    end
+                end
+            end)
+
+            if ok then
+
+                for inst,cat in pairs(seen) do
+                    if categories[cat] then
+                        addHighlight(inst,cat)
+                    end
+                end
+
+                for inst in pairs(highlights) do
+                    if not inst.Parent or not seen[inst] then
+                        removeHighlight(inst)
+                    end
+                end
+
+                if categories.Enemies.enabled then
+                    status.Text = "NPCs candidatos: "
+                        ..enemyCount.." • Suspeitos: "..suspectCount
+                else
+                    status.Text = "Monitoramento ativo • "
+                        ..totalCount.." objetos verificados"
+                end
+
+            else
+                status.Text = "Erro no monitoramento: "
+                    ..string.sub(tostring(err),1,90)
+            end
+
+            refreshBusy = false
+        end)
+    end
+
+    task.spawn(function()
+        while running and gui.Parent do
+            refreshESP()
+            task.wait(scanInterval)
+        end
+    end)
+
+    -- OBJETOS NOVOS E TRANSFORMACOES
+
+    Workspace.DescendantAdded:Connect(function(obj)
+        if not running then return end
+
+        if obj:IsA("Model") then
+            task.defer(function()
+                if not running or not obj.Parent then return end
+
+                if classifySuspect(obj) then
+                    if categories.Suspects.enabled then
+                        addHighlight(obj,"Suspects")
+                    end
+
+                elseif classifyEnemy(obj) then
+                    recordModel(obj)
+
+                    if categories.Enemies.enabled then
+                        addHighlight(obj,"Enemies")
+                    end
+                end
+            end)
+        end
+    end)
+
+    -- RENASCER
+
+    LocalPlayer.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        applySpeed()
+        table.clear(originalCollision)
+    end)
+
+    -- NOCLIP CONTINUO
+
+    RunService.Stepped:Connect(function()
+        if not running or not noclipEnabled then return end
+
+        local char = LocalPlayer.Character
+        if not char then return end
+
+        for _,part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if originalCollision[part] == nil then
+                    originalCollision[part] = part.CanCollide
+                end
+
+                part.CanCollide = false
+            end
+        end
+    end)
+
+    -- LIMPEZA
+
+    gui.Destroying:Connect(function()
+        running = false
+
+        for inst in pairs(highlights) do
+            removeHighlight(inst)
+        end
+
+        if lightingEnabled and lightingBackup then
+            for property,value in pairs(lightingBackup) do
+                pcall(function()
+                    Lighting[property] = value
+                end)
+            end
+        end
+
+        for part,oldValue in pairs(originalCollision) do
+            if part and part.Parent then
+                part.CanCollide = oldValue
+            end
+        end
+    end)
+
+    status.Text = "HUB PRONTO! PRINCESINHAW V7 💗"
+
+    return
+end)()
