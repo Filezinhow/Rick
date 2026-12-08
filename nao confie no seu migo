@@ -1,6 +1,5 @@
-
 --[[
-    PRINCESINHAW UNIVERSAL ESP V11
+    PRINCESINHAW UNIVERSAL ESP V12
     BASE: V10
     MODO: SCANNER SOMENTE LEITURA
 
@@ -10,15 +9,16 @@
     7 SUSPEITOS    8 JOGADORES
     9 ILUMINACAO   0 SCANNER
 
-    V11:
-    - Mantem os recursos da V10
-    - Botao DESCARTE AUTOMATICO na aba COLETA
-    - Descarte desligado por padrao
-    - Ao entrar no elevador: teclas 1 a 6, cada uma seguida de Q
-    - Executa uma vez por entrada no elevador
-    - Pode interromper desligando o botao
-    - Aura continua independente do descarte
-    - Protecao para nao acionar os atalhos do ESP durante o descarte
+    V12:
+    - Base preservada da V10
+    - Velocidade ajustavel de 0% ate +100%
+    - +100% = dobro da velocidade-base
+    - Aura permanece com raio de 0 a 50 studs
+    - Mantem pausa automatica da Aura no elevador
+    - Mantem noclip conservador
+    - Mantem scanner somente leitura
+    - Mantem interface adaptavel para celular
+    - Sem animacao RGB
 ]]
 
 return(function()
@@ -49,13 +49,6 @@ return(function()
     local auraLastAttempt = setmetatable({}, {__mode="k"})
     local auraInProgress = setmetatable({}, {__mode="k"})
     local auraStatus = nil
-
-    -- DESCARTE AUTOMATICO V11
-    local autoDropEnabled = false
-    local autoDropInput = false
-    local dropSequenceRunning = false
-    local liftWasOccupied = false
-    local autoDropButton = nil
 
     local palette = {
         background = Color3.fromRGB(255,232,244),
@@ -449,7 +442,7 @@ return(function()
     title.Size = UDim2.new(1,-150,1,0)
     title.Position = UDim2.fromOffset(12,0)
     title.BackgroundTransparency = 1
-    title.Text = "PRINCESINHAW UNIVERSAL ESP V11 💗"
+    title.Text = "PRINCESINHAW UNIVERSAL ESP V12 💗"
     title.TextColor3 = palette.dark
     title.Font = Enum.Font.GothamBold
     title.TextSize = 15
@@ -573,7 +566,7 @@ return(function()
             name == "ESP" and "ESP AUTOMATICO"
             or name == "Visual" and "ILUMINACAO"
             or name == "Scanner" and "SCANNER DE NPCS"
-            or name == "Coleta" and "AURA E DESCARTE"
+            or name == "Coleta" and "AURA DE COLETA"
             or "MOVIMENTO"
     end
 
@@ -630,7 +623,7 @@ return(function()
     reportBox.MultiLine = true
     reportBox.ClearTextOnFocus = false
     reportBox.TextEditable = true
-    reportBox.Text = "PRINCESINHAW SCANNER V11\nAperte 0 para iniciar."
+    reportBox.Text = "PRINCESINHAW SCANNER V12\nAperte 0 para iniciar."
     reportBox.Parent = scannerPage
     Instance.new("UICorner",reportBox).CornerRadius = UDim.new(0,8)
 
@@ -642,7 +635,7 @@ return(function()
         UDim2.fromOffset(8,8),
         Color3.fromRGB(255,225,150))
 
-    -- VELOCIDADE
+    -- VELOCIDADE V12: 0% A +100%
 
     local speedTitle = Instance.new("TextLabel")
     speedTitle.Size = UDim2.new(1,-16,0,28)
@@ -683,7 +676,7 @@ return(function()
     speedHint.Size = UDim2.new(1,-16,0,22)
     speedHint.Position = UDim2.fromOffset(8,68)
     speedHint.BackgroundTransparency = 1
-    speedHint.Text = "Arraste para regular de 0% ate +50%"
+    speedHint.Text = "Arraste para regular de 0% ate +100%"
     speedHint.TextColor3 = palette.muted
     speedHint.Font = Enum.Font.Gotham
     speedHint.TextSize = 10
@@ -706,8 +699,10 @@ return(function()
         end
 
         speedTitle.Text = "VELOCIDADE: +"..speedPercent.."%"
-        speedFill.Size = UDim2.new(speedPercent/50,0,1,0)
-        speedKnob.Position = UDim2.new(speedPercent/50,0,0.5,0)
+
+        -- V12: escala visual de 0 ate 100
+        speedFill.Size = UDim2.new(speedPercent/100,0,1,0)
+        speedKnob.Position = UDim2.new(speedPercent/100,0,0.5,0)
     end
 
     local adjustingSpeed = false
@@ -717,7 +712,8 @@ return(function()
         local relative = math.clamp(
             (x-speedTrack.AbsolutePosition.X)/width,0,1)
 
-        speedPercent = math.floor(relative*50+0.5)
+        -- V12: valor maximo de 100%
+        speedPercent = math.floor(relative*100+0.5)
         applySpeed()
     end
 
@@ -826,31 +822,6 @@ return(function()
     auraStatus.TextWrapped = true
     auraStatus.TextXAlignment = Enum.TextXAlignment.Left
     auraStatus.Parent = collectionPage
-
-    -- BOTAO NOVO: DESCARTE AUTOMATICO
-
-    autoDropButton = makeButton(
-        collectionPage,
-        "AutoDropToggle",
-        "DESCARTE AUTOMATICO: DESLIGADO",
-        UDim2.new(1,-16,0,42),
-        UDim2.fromOffset(8,235),
-        Color3.fromRGB(235,205,220)
-    )
-
-    autoDropButton.TextSize = 11
-
-    local autoDropHint = Instance.new("TextLabel")
-    autoDropHint.Size = UDim2.new(1,-16,0,46)
-    autoDropHint.Position = UDim2.fromOffset(8,282)
-    autoDropHint.BackgroundTransparency = 1
-    autoDropHint.Text = "Ligado: ao entrar no elevador, tenta equipar e soltar os itens dos slots 1 a 6 usando Q."
-    autoDropHint.TextColor3 = palette.muted
-    autoDropHint.Font = Enum.Font.Gotham
-    autoDropHint.TextSize = 10
-    autoDropHint.TextWrapped = true
-    autoDropHint.TextXAlignment = Enum.TextXAlignment.Left
-    autoDropHint.Parent = collectionPage
 
     local adjustingAura = false
 
@@ -1027,7 +998,7 @@ return(function()
         end
     end)
 
-    -- REDIMENSIONAR V11
+    -- REDIMENSIONAR V12
 
     smaller.Activated:Connect(function()
         userScale = math.max(0.55,userScale-0.10)
@@ -1218,7 +1189,7 @@ return(function()
                 local playersCount = #Players:GetPlayers()
                 local candidates = {}
 
-                addLine("PRINCESINHAW SCANNER V11")
+                addLine("PRINCESINHAW SCANNER V12")
                 addLine("MODO: SOMENTE LEITURA")
                 addLine("HORARIO: "..os.date("%H:%M:%S"))
                 addLine("JOGADORES REAIS: "..playersCount)
@@ -1298,7 +1269,7 @@ return(function()
                 addLine("INIMIGOS / NPCS: "..enemies)
                 addLine("OUTROS CANDIDATOS: "..otherNPCs)
                 addLine("")
-                addLine("REGRA V11:")
+                addLine("REGRA V12:")
                 addLine("Nao depende do nome para detectar NPC humanoide.")
                 addLine("Personagens reais dos jogadores sao excluidos.")
                 addLine("Modelos observados ficam registrados para comparacao.")
@@ -1316,7 +1287,7 @@ return(function()
                 end
 
                 reportBox.Text = report
-                status.Text = "Scan V11 concluido!"
+                status.Text = "Scan V12 concluido!"
             else
                 report = "ERRO NO SCAN:\n"..tostring(result)
                 reportBox.Text = report
@@ -1575,248 +1546,6 @@ return(function()
         return inside,true
     end
 
-    -- DESCARTE AUTOMATICO V11
-    -- Tenta primeiro keypress/keyrelease do executor.
-    -- Se nao estiverem disponiveis, tenta VirtualInputManager.
-    -- Cada tecla recebe pressionamento e liberacao.
-
-    local function getExecutorEnvironment()
-        local env = safe(function()
-            if type(getgenv) == "function" then
-                return getgenv()
-            end
-            return _G
-        end,_G)
-
-        return env or _G
-    end
-
-    local function sendKey(keyCode)
-        if not running or not autoDropEnabled then
-            return false
-        end
-
-        local env = getExecutorEnvironment()
-        local pressFunction = env and env.keypress
-        local releaseFunction = env and env.keyrelease
-
-        autoDropInput = true
-
-        -- METODO 1: KEYpress / KEYrelease DO EXECUTOR
-
-        if type(pressFunction) == "function"
-            and type(releaseFunction) == "function" then
-
-            local pressed = false
-            local released = false
-
-            local keyValue = keyCode.Value
-
-            local ok = pcall(function()
-                pressFunction(keyValue)
-                pressed = true
-            end)
-
-            if not ok then
-                ok = pcall(function()
-                    pressFunction(keyCode)
-                    pressed = true
-                end)
-            end
-
-            if ok and pressed then
-                task.wait(0.10)
-
-                local releaseOK = pcall(function()
-                    releaseFunction(keyValue)
-                    released = true
-                end)
-
-                if not releaseOK then
-                    releaseOK = pcall(function()
-                        releaseFunction(keyCode)
-                        released = true
-                    end)
-                end
-
-                autoDropInput = false
-                return releaseOK and released
-            end
-        end
-
-        -- METODO 2: VIRTUAL INPUT MANAGER
-
-        local vim = safe(function()
-            return game:GetService("VirtualInputManager")
-        end,nil)
-
-        if vim then
-            local pressed = false
-            local released = false
-
-            local ok = pcall(function()
-                vim:SendKeyEvent(true,keyCode,false,game)
-                pressed = true
-            end)
-
-            if ok and pressed then
-                task.wait(0.10)
-
-                local releaseOK = pcall(function()
-                    vim:SendKeyEvent(false,keyCode,false,game)
-                    released = true
-                end)
-
-                autoDropInput = false
-                return releaseOK and released
-            end
-        end
-
-        autoDropInput = false
-        return false
-    end
-
-    local function setAutoDropButton()
-        if not autoDropButton then return end
-
-        if autoDropEnabled then
-            autoDropButton.Text = "DESCARTE AUTOMATICO: LIGADO"
-            autoDropButton.BackgroundColor3 = Color3.fromRGB(155,230,175)
-        else
-            autoDropButton.Text = "DESCARTE AUTOMATICO: DESLIGADO"
-            autoDropButton.BackgroundColor3 = Color3.fromRGB(235,205,220)
-        end
-    end
-
-    autoDropButton.Activated:Connect(function()
-        autoDropEnabled = not autoDropEnabled
-        setAutoDropButton()
-
-        if autoDropEnabled then
-            status.Text = "Descarte ligado: aguardando entrada no elevador."
-        else
-            status.Text = "Descarte desligado."
-        end
-    end)
-
-    local function runAutoDropSequence()
-        if dropSequenceRunning or not autoDropEnabled or not running then
-            return
-        end
-
-        dropSequenceRunning = true
-
-        task.spawn(function()
-            local successCount = 0
-            local failed = false
-
-            local slots = {
-                Enum.KeyCode.One,
-                Enum.KeyCode.Two,
-                Enum.KeyCode.Three,
-                Enum.KeyCode.Four,
-                Enum.KeyCode.Five,
-                Enum.KeyCode.Six,
-            }
-
-            local ok,err = pcall(function()
-                for _,slotKey in ipairs(slots) do
-                    if not running or not autoDropEnabled then
-                        break
-                    end
-
-                    local root = getCharacterRoot()
-                    local inside = isInsideLift(root)
-
-                    if not inside then
-                        break
-                    end
-
-                    -- EQUIPAR ITEM DO SLOT
-
-                    local equipped = sendKey(slotKey)
-
-                    if not equipped then
-                        failed = true
-                        break
-                    end
-
-                    task.wait(0.22)
-
-                    if not running or not autoDropEnabled then
-                        break
-                    end
-
-                    root = getCharacterRoot()
-                    inside = isInsideLift(root)
-
-                    if not inside then
-                        break
-                    end
-
-                    -- SOLTAR ITEM COM Q
-
-                    local dropped = sendKey(Enum.KeyCode.Q)
-
-                    if not dropped then
-                        failed = true
-                        break
-                    end
-
-                    successCount += 1
-                    task.wait(0.28)
-                end
-            end)
-
-            if not ok then
-                failed = true
-                err = tostring(err)
-            end
-
-            dropSequenceRunning = false
-
-            if not running then return end
-
-            if failed then
-                status.Text = "Executor nao permitiu simular as teclas."
-            elseif not autoDropEnabled then
-                status.Text = "Descarte interrompido pelo botao."
-            elseif successCount == 6 then
-                status.Text = "Descarte automatico concluido: 6 itens."
-            elseif successCount > 0 then
-                status.Text = "Descarte parcial: "..successCount.." item(ns)."
-            else
-                status.Text = "Descarte nao executado."
-            end
-        end)
-    end
-
-    -- MONITORA ENTRADA E SAIDA DO ELEVADOR
-    -- Uma unica execucao por entrada.
-    -- Ligar o botao enquanto ja estiver dentro nao inicia a sequencia.
-    -- E necessario sair e entrar novamente.
-
-    task.spawn(function()
-        while running and gui.Parent do
-            local root = getCharacterRoot()
-            local inside = isInsideLift(root)
-
-            if inside and not liftWasOccupied then
-                liftWasOccupied = true
-
-                if autoDropEnabled then
-                    status.Text = "Elevador detectado! Iniciando descarte..."
-                    runAutoDropSequence()
-                end
-
-            elseif not inside then
-                liftWasOccupied = false
-            end
-
-            task.wait(0.18)
-        end
-    end)
-
     local function isPickupPrompt(prompt)
         if not prompt or not prompt:IsA("ProximityPrompt") then
             return false
@@ -1968,8 +1697,6 @@ return(function()
             return
         end
 
-        -- PAUSA AUTOMATICA DENTRO DO ELEVADOR
-
         local insideLift,liftFound = isInsideLift(root)
 
         if insideLift then
@@ -2066,9 +1793,6 @@ return(function()
     }
 
     UserInputService.InputBegan:Connect(function(input,gameProcessed)
-        -- Impede que as teclas simuladas do descarte ativem os ESPs.
-        if autoDropInput then return end
-
         if gameProcessed or UserInputService:GetFocusedTextBox() then
             return
         end
@@ -2277,8 +2001,6 @@ return(function()
     gui.Destroying:Connect(function()
         running = false
         auraEnabled = false
-        autoDropEnabled = false
-        autoDropInput = false
         noclipEnabled = false
 
         for inst in pairs(highlights) do
@@ -2296,8 +2018,7 @@ return(function()
         restoreCollision()
     end)
 
-    setAutoDropButton()
-    status.Text = "HUB PRONTO! PRINCESINHAW V11 💗"
+    status.Text = "HUB PRONTO! PRINCESINHAW V12 💗"
 
     return
 end)()
