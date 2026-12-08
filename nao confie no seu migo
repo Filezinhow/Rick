@@ -1,6 +1,6 @@
 --[[
-    PRINCESINHAW UNIVERSAL ESP V8
-    BASE: V7
+    PRINCESINHAW UNIVERSAL ESP V9
+    BASE: V8
     MODO: SCANNER SOMENTE LEITURA
 
     1 PORTAS       2 HIDE
@@ -9,14 +9,16 @@
     7 SUSPEITOS    8 JOGADORES
     9 ILUMINACAO   0 SCANNER
 
-    V8:
-    - Mantem os recursos da V7
-    - Nova aba AURA DE COLETA
-    - Raio ajustavel de 0 a 50 studs
-    - Tentativa de interacao com ProximityPrompt
-    - Suporte opcional a ClickDetector
-    - Coroa minimizada arrastavel por mouse/toque
-    - Toque sem arrastar restaura o hub
+    V9:
+    - Mantem os recursos da V8
+    - Interface adaptavel para celular
+    - Paginas com rolagem vertical
+    - Redimensionamento mais eficiente
+    - Noclip com controle de colisao horizontal
+    - Restauracao de colisao ao parar ou cair
+    - Mantem a coroa minimizada arrastavel
+    - Scanner em modo somente leitura
+    - Sem animacao RGB
 ]]
 
 return(function()
@@ -364,11 +366,64 @@ return(function()
     main = Instance.new("Frame")
     main.Name = "Main"
     main.Size = UDim2.fromOffset(560,460)
-    main.Position = UDim2.new(0,35,0.18,0)
+    main.AnchorPoint = Vector2.new(0.5,0.5)
+    main.Position = UDim2.fromScale(0.5,0.5)
     main.BackgroundColor3 = palette.background
     main.BorderSizePixel = 0
     main.Parent = gui
     Instance.new("UICorner",main).CornerRadius = UDim.new(0,14)
+
+    -- ESCALA ADAPTAVEL
+    local mainScale = Instance.new("UIScale")
+    mainScale.Name = "ResponsiveScale"
+    mainScale.Scale = 1
+    mainScale.Parent = main
+
+    local userScale = 1
+    local maximumScale = 1.35
+
+    local function updateResponsiveScale()
+        if not main or not main.Parent then return end
+
+        local camera = Workspace.CurrentCamera
+        if not camera then return end
+
+        local viewport = camera.ViewportSize
+
+        local availableWidth = math.max(200,viewport.X-20)
+        local availableHeight = math.max(200,viewport.Y-20)
+
+        maximumScale = math.min(
+            1.35,
+            availableWidth/560,
+            availableHeight/460
+        )
+
+        maximumScale = math.max(0.55,maximumScale)
+
+        userScale = math.clamp(userScale,0.55,maximumScale)
+        mainScale.Scale = userScale
+
+        main.AnchorPoint = Vector2.new(0.5,0.5)
+        main.Position = UDim2.fromScale(0.5,0.5)
+    end
+
+    local function watchViewport()
+        local camera = Workspace.CurrentCamera
+        if not camera then return end
+
+        camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            updateResponsiveScale()
+        end)
+
+        updateResponsiveScale()
+    end
+
+    watchViewport()
+
+    Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+        task.defer(watchViewport)
+    end)
 
     local mainStroke = Instance.new("UIStroke")
     mainStroke.Color = palette.pink
@@ -386,7 +441,7 @@ return(function()
     title.Size = UDim2.new(1,-150,1,0)
     title.Position = UDim2.fromOffset(12,0)
     title.BackgroundTransparency = 1
-    title.Text = "PRINCESINHAW UNIVERSAL ESP V8 💗"
+    title.Text = "PRINCESINHAW UNIVERSAL ESP V9 💗"
     title.TextColor3 = palette.dark
     title.Font = Enum.Font.GothamBold
     title.TextSize = 15
@@ -431,6 +486,7 @@ return(function()
     content.Position = UDim2.fromOffset(150,50)
     content.BackgroundColor3 = palette.panel
     content.BorderSizePixel = 0
+    content.ClipsDescendants = true
     content.Parent = main
     Instance.new("UICorner",content).CornerRadius = UDim.new(0,10)
 
@@ -458,13 +514,22 @@ return(function()
 
     local pages = {}
 
+    -- PAGINAS COM ROLAGEM
     local function createPage(name)
-        local page = Instance.new("Frame")
+        local page = Instance.new("ScrollingFrame")
         page.Name = name.."Page"
         page.Size = UDim2.new(1,-16,1,-70)
         page.Position = UDim2.fromOffset(8,42)
         page.BackgroundTransparency = 1
+        page.BorderSizePixel = 0
         page.Visible = false
+        page.Active = true
+        page.ScrollingEnabled = true
+        page.ScrollingDirection = Enum.ScrollingDirection.Y
+        page.ScrollBarThickness = 5
+        page.ScrollBarImageColor3 = palette.pink
+        page.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        page.CanvasSize = UDim2.new(0,0,0,0)
         page.Parent = content
         pages[name] = page
         return page
@@ -492,6 +557,7 @@ return(function()
     local function showTab(name)
         for key,page in pairs(pages) do
             page.Visible = key == name
+            page.CanvasPosition = Vector2.zero
         end
 
         pageTitle.Text =
@@ -555,7 +621,7 @@ return(function()
     reportBox.MultiLine = true
     reportBox.ClearTextOnFocus = false
     reportBox.TextEditable = true
-    reportBox.Text = "PRINCESINHAW SCANNER V8\nAperte 0 para iniciar."
+    reportBox.Text = "PRINCESINHAW SCANNER V9\nAperte 0 para iniciar."
     reportBox.Parent = scannerPage
     Instance.new("UICorner",reportBox).CornerRadius = UDim.new(0,8)
 
@@ -836,7 +902,7 @@ return(function()
         end
     end)
 
-    -- COROA MINIMIZADA: ARRASTAR OU TOCAR PARA RESTAURAR
+    -- COROA MINIMIZADA
 
     local minimizedIcon = makeButton(gui,"RestoreHub","👑",
         UDim2.fromOffset(48,48),
@@ -927,24 +993,16 @@ return(function()
         end
     end)
 
-    -- REDIMENSIONAR
-
-    local scale = 1
-
-    local function applyScale()
-        main.Size = UDim2.fromOffset(
-            math.floor(560*scale),
-            math.floor(460*scale))
-    end
+    -- REDIMENSIONAR V9
 
     smaller.Activated:Connect(function()
-        scale = math.max(0.75,scale-0.1)
-        applyScale()
+        userScale = math.max(0.55,userScale-0.10)
+        updateResponsiveScale()
     end)
 
     larger.Activated:Connect(function()
-        scale = math.min(1.35,scale+0.1)
-        applyScale()
+        userScale = math.min(maximumScale,userScale+0.10)
+        updateResponsiveScale()
     end)
 
     -- HIGHLIGHT
@@ -1126,7 +1184,7 @@ return(function()
                 local playersCount = #Players:GetPlayers()
                 local candidates = {}
 
-                addLine("PRINCESINHAW SCANNER V8")
+                addLine("PRINCESINHAW SCANNER V9")
                 addLine("MODO: SOMENTE LEITURA")
                 addLine("HORARIO: "..os.date("%H:%M:%S"))
                 addLine("JOGADORES REAIS: "..playersCount)
@@ -1206,7 +1264,7 @@ return(function()
                 addLine("INIMIGOS / NPCS: "..enemies)
                 addLine("OUTROS CANDIDATOS: "..otherNPCs)
                 addLine("")
-                addLine("REGRA V8:")
+                addLine("REGRA V9:")
                 addLine("Nao depende do nome para detectar NPC humanoide.")
                 addLine("Personagens reais dos jogadores sao excluidos.")
                 addLine("Modelos observados ficam registrados para comparacao.")
@@ -1224,7 +1282,7 @@ return(function()
                 end
 
                 reportBox.Text = report
-                status.Text = "Scan V8 concluido!"
+                status.Text = "Scan V9 concluido!"
             else
                 report = "ERRO NO SCAN:\n"..tostring(result)
                 reportBox.Text = report
@@ -1370,7 +1428,38 @@ return(function()
 
     lightButton.Activated:Connect(toggleLighting)
 
-    -- NOCLIP
+    -- NOCLIP V9
+
+    local function restoreCollision()
+        for part,oldValue in pairs(originalCollision) do
+            if part and part.Parent then
+                safe(function()
+                    part.CanCollide = oldValue
+                end)
+            end
+        end
+
+        table.clear(originalCollision)
+    end
+
+    local function setCharacterCollision(character,enabled)
+        if not character then return end
+
+        for _,part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") then
+
+                if originalCollision[part] == nil then
+                    originalCollision[part] = part.CanCollide
+                end
+
+                if enabled then
+                    part.CanCollide = false
+                else
+                    part.CanCollide = originalCollision[part]
+                end
+            end
+        end
+    end
 
     local function toggleNoclip()
         noclipEnabled = not noclipEnabled
@@ -1379,17 +1468,11 @@ return(function()
             ..(noclipEnabled and "LIGADO" or "DESLIGADO")
 
         status.Text = noclipEnabled
-            and "Noclip ativado"
+            and "Noclip controlado ativado"
             or "Noclip desativado"
 
         if not noclipEnabled then
-            for part,oldValue in pairs(originalCollision) do
-                if part and part.Parent then
-                    part.CanCollide = oldValue
-                end
-            end
-
-            table.clear(originalCollision)
+            restoreCollision()
         end
     end
 
@@ -1459,7 +1542,6 @@ return(function()
         local inRange,distance = withinAuraRange(candidate,root)
         if not inRange then return false end
 
-        -- Respeita a distancia de ativacao configurada pelo proprio prompt.
         if distance > prompt.MaxActivationDistance then
             return false
         end
@@ -1474,7 +1556,6 @@ return(function()
 
         local activated = false
 
-        -- Funcao de executor, quando existir.
         if type(fireproximityprompt) == "function" then
             activated = safe(function()
                 fireproximityprompt(prompt)
@@ -1482,7 +1563,6 @@ return(function()
             end,false)
         end
 
-        -- Alternativa padrao: solicita inicio/fim da interacao local.
         if not activated then
             activated = safe(function()
                 prompt:InputHoldBegin()
@@ -1807,27 +1887,50 @@ return(function()
     -- RENASCER
 
     LocalPlayer.CharacterAdded:Connect(function()
+        restoreCollision()
         task.wait(0.5)
         applySpeed()
-        table.clear(originalCollision)
     end)
 
-    -- NOCLIP CONTINUO
+    -- NOCLIP CONTINUO V9
+    -- Colisoes desligadas apenas durante movimento horizontal.
+    -- Ao parar ou comecar a cair, as colisoes originais sao restauradas.
 
     RunService.Stepped:Connect(function()
-        if not running or not noclipEnabled then return end
+        if not running then return end
 
-        local char = LocalPlayer.Character
-        if not char then return end
+        if not noclipEnabled then
+            return
+        end
 
-        for _,part in ipairs(char:GetDescendants()) do
-            if part:IsA("BasePart") then
-                if originalCollision[part] == nil then
-                    originalCollision[part] = part.CanCollide
-                end
+        local character = LocalPlayer.Character
+        if not character then
+            restoreCollision()
+            return
+        end
 
-                part.CanCollide = false
-            end
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        local root = character:FindFirstChild("HumanoidRootPart")
+
+        if not humanoid or not root then
+            restoreCollision()
+            return
+        end
+
+        local horizontalMovement = humanoid.MoveDirection.Magnitude > 0.05
+        local verticalSpeed = root.AssemblyLinearVelocity.Y
+
+        local descending = verticalSpeed < -1.5
+
+        local shouldPassWalls =
+            horizontalMovement
+            and not descending
+            and humanoid.Health > 0
+
+        if shouldPassWalls then
+            setCharacterCollision(character,true)
+        else
+            setCharacterCollision(character,false)
         end
     end)
 
@@ -1836,6 +1939,7 @@ return(function()
     gui.Destroying:Connect(function()
         running = false
         auraEnabled = false
+        noclipEnabled = false
 
         for inst in pairs(highlights) do
             removeHighlight(inst)
@@ -1849,14 +1953,10 @@ return(function()
             end
         end
 
-        for part,oldValue in pairs(originalCollision) do
-            if part and part.Parent then
-                part.CanCollide = oldValue
-            end
-        end
+        restoreCollision()
     end)
 
-    status.Text = "HUB PRONTO! PRINCESINHAW V8 💗"
+    status.Text = "HUB PRONTO! PRINCESINHAW V9 💗"
 
     return
 end)()
