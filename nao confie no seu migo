@@ -1,6 +1,6 @@
 --[[
-    PRINCESINHAW UNIVERSAL ESP V9
-    BASE: V8
+    PRINCESINHAW UNIVERSAL ESP V10
+    BASE: V9
     MODO: SCANNER SOMENTE LEITURA
 
     1 PORTAS       2 HIDE
@@ -9,15 +9,16 @@
     7 SUSPEITOS    8 JOGADORES
     9 ILUMINACAO   0 SCANNER
 
-    V9:
-    - Mantem os recursos da V8
+    V10:
+    - Mantem os recursos da V9
+    - Aura pausa automaticamente dentro do elevador
+    - Aura retoma automaticamente ao sair do elevador
+    - Elevador detectado por Workspace.Map.Lift
+    - Noclip conservador para evitar cair pelo chao
+    - Colisoes das pernas e partes inferiores preservadas
+    - Colisoes restauradas ao parar ou cair
+    - Restauracao ao renascer e desligar
     - Interface adaptavel para celular
-    - Paginas com rolagem vertical
-    - Redimensionamento mais eficiente
-    - Noclip com controle de colisao horizontal
-    - Restauracao de colisao ao parar ou cair
-    - Mantem a coroa minimizada arrastavel
-    - Scanner em modo somente leitura
     - Sem animacao RGB
 ]]
 
@@ -374,6 +375,7 @@ return(function()
     Instance.new("UICorner",main).CornerRadius = UDim.new(0,14)
 
     -- ESCALA ADAPTAVEL
+
     local mainScale = Instance.new("UIScale")
     mainScale.Name = "ResponsiveScale"
     mainScale.Scale = 1
@@ -441,7 +443,7 @@ return(function()
     title.Size = UDim2.new(1,-150,1,0)
     title.Position = UDim2.fromOffset(12,0)
     title.BackgroundTransparency = 1
-    title.Text = "PRINCESINHAW UNIVERSAL ESP V9 💗"
+    title.Text = "PRINCESINHAW UNIVERSAL ESP V10 💗"
     title.TextColor3 = palette.dark
     title.Font = Enum.Font.GothamBold
     title.TextSize = 15
@@ -515,6 +517,7 @@ return(function()
     local pages = {}
 
     -- PAGINAS COM ROLAGEM
+
     local function createPage(name)
         local page = Instance.new("ScrollingFrame")
         page.Name = name.."Page"
@@ -621,7 +624,7 @@ return(function()
     reportBox.MultiLine = true
     reportBox.ClearTextOnFocus = false
     reportBox.TextEditable = true
-    reportBox.Text = "PRINCESINHAW SCANNER V9\nAperte 0 para iniciar."
+    reportBox.Text = "PRINCESINHAW SCANNER V10\nAperte 0 para iniciar."
     reportBox.Parent = scannerPage
     Instance.new("UICorner",reportBox).CornerRadius = UDim.new(0,8)
 
@@ -993,7 +996,7 @@ return(function()
         end
     end)
 
-    -- REDIMENSIONAR V9
+    -- REDIMENSIONAR V10
 
     smaller.Activated:Connect(function()
         userScale = math.max(0.55,userScale-0.10)
@@ -1184,7 +1187,7 @@ return(function()
                 local playersCount = #Players:GetPlayers()
                 local candidates = {}
 
-                addLine("PRINCESINHAW SCANNER V9")
+                addLine("PRINCESINHAW SCANNER V10")
                 addLine("MODO: SOMENTE LEITURA")
                 addLine("HORARIO: "..os.date("%H:%M:%S"))
                 addLine("JOGADORES REAIS: "..playersCount)
@@ -1264,7 +1267,7 @@ return(function()
                 addLine("INIMIGOS / NPCS: "..enemies)
                 addLine("OUTROS CANDIDATOS: "..otherNPCs)
                 addLine("")
-                addLine("REGRA V9:")
+                addLine("REGRA V10:")
                 addLine("Nao depende do nome para detectar NPC humanoide.")
                 addLine("Personagens reais dos jogadores sao excluidos.")
                 addLine("Modelos observados ficam registrados para comparacao.")
@@ -1282,7 +1285,7 @@ return(function()
                 end
 
                 reportBox.Text = report
-                status.Text = "Scan V9 concluido!"
+                status.Text = "Scan V10 concluido!"
             else
                 report = "ERRO NO SCAN:\n"..tostring(result)
                 reportBox.Text = report
@@ -1428,7 +1431,30 @@ return(function()
 
     lightButton.Activated:Connect(toggleLighting)
 
-    -- NOCLIP V9
+    -- NOCLIP V10: MODO CONSERVADOR
+
+    -- Somente estas partes superiores podem perder colisao.
+    -- Pes, pernas, HumanoidRootPart e partes inferiores permanecem
+    -- com suas colisoes originais para reduzir o risco de atravessar o chao.
+
+    local noclipPassParts = {
+        Head=true,
+        UpperTorso=true,
+        Torso=true,
+
+        LeftUpperArm=true,
+        LeftLowerArm=true,
+        LeftHand=true,
+
+        RightUpperArm=true,
+        RightLowerArm=true,
+        RightHand=true,
+    }
+
+    local function shouldPhasePart(part)
+        return part:IsA("BasePart")
+            and noclipPassParts[part.Name] == true
+    end
 
     local function restoreCollision()
         for part,oldValue in pairs(originalCollision) do
@@ -1446,7 +1472,7 @@ return(function()
         if not character then return end
 
         for _,part in ipairs(character:GetDescendants()) do
-            if part:IsA("BasePart") then
+            if shouldPhasePart(part) then
 
                 if originalCollision[part] == nil then
                     originalCollision[part] = part.CanCollide
@@ -1468,7 +1494,7 @@ return(function()
             ..(noclipEnabled and "LIGADO" or "DESLIGADO")
 
         status.Text = noclipEnabled
-            and "Noclip controlado ativado"
+            and "Noclip seguro ativado"
             or "Noclip desativado"
 
         if not noclipEnabled then
@@ -1487,6 +1513,42 @@ return(function()
         return character:FindFirstChild("HumanoidRootPart")
             or character:FindFirstChild("UpperTorso")
             or character:FindFirstChild("Torso")
+    end
+
+    -- DETECCAO DO ELEVADOR
+    -- Usa o bounding box do modelo Workspace.Map.Lift.
+    -- A aura continua ligada, mas nao procura nem interage
+    -- com itens enquanto o personagem estiver dentro dele.
+
+    local function isInsideLift(root)
+        if not root then
+            return false,false
+        end
+
+        local map = Workspace:FindFirstChild("Map")
+        local lift = map and map:FindFirstChild("Lift")
+
+        if not lift or not lift:IsA("Model") then
+            return false,false
+        end
+
+        local ok,cf,size = pcall(function()
+            local boxCF,boxSize = lift:GetBoundingBox()
+            return boxCF,boxSize
+        end)
+
+        if not ok or not cf or not size then
+            return false,false
+        end
+
+        local localPos = cf:PointToObjectSpace(root.Position)
+
+        local inside =
+            math.abs(localPos.X) <= size.X/2
+            and math.abs(localPos.Y) <= size.Y/2
+            and math.abs(localPos.Z) <= size.Z/2
+
+        return inside,true
     end
 
     local function isPickupPrompt(prompt)
@@ -1637,6 +1699,15 @@ return(function()
 
         if not root then
             auraStatus.Text = "Aguardando personagem..."
+            return
+        end
+
+        -- PAUSA AUTOMATICA DENTRO DO ELEVADOR
+
+        local insideLift,liftFound = isInsideLift(root)
+
+        if insideLift then
+            auraStatus.Text = "Dentro do elevador: aura pausada 💗"
             return
         end
 
@@ -1892,9 +1963,10 @@ return(function()
         applySpeed()
     end)
 
-    -- NOCLIP CONTINUO V9
-    -- Colisoes desligadas apenas durante movimento horizontal.
-    -- Ao parar ou comecar a cair, as colisoes originais sao restauradas.
+    -- NOCLIP CONTINUO V10
+    -- Somente partes superiores podem atravessar obstaculos.
+    -- As partes inferiores continuam com colisao original.
+    -- Ao parar ou comecar a cair, as colisoes alteradas sao restauradas.
 
     RunService.Stepped:Connect(function()
         if not running then return end
@@ -1956,7 +2028,7 @@ return(function()
         restoreCollision()
     end)
 
-    status.Text = "HUB PRONTO! PRINCESINHAW V9 💗"
+    status.Text = "HUB PRONTO! PRINCESINHAW V10 💗"
 
     return
 end)()
