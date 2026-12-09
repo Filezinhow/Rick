@@ -1,19 +1,20 @@
 
 --[[
-    PRINCESINHAW UNIVERSAL ESP V13
-    BASE: V12
+    PRINCESINHAW UNIVERSAL ESP V14
+    BASE: V13
     MODO: SCANNER SOMENTE LEITURA
 
-    V13:
-    - ESP de inimigos V2 integrado na categoria 6
-    - Detecta CollectionService tag "Monster"
-    - Detecta Workspace.Monsters + Humanoid + atributo State
-    - Exclui personagens de jogadores e suspeitos
-    - Billboard de inimigos mostra nome, distancia e State
-    - Noclip conservador removido
-    - Noclip normal: corpo atravessa objetos; pes mantem suporte do chao
+    V14:
+    - PROMPT INSTANT integrado na aba Coleta
+    - HoldDuration = 0 nos ProximityPrompts atuais
+    - Aplica automaticamente em novos ProximityPrompts
+    - Restaura HoldDuration original ao desligar
+    - Restaura HoldDuration ao destruir o GUI
+    - PROMPT INSTANT independente da Aura de Coleta
+    - Mantem ESP de inimigos V2
     - Mantem velocidade +100%, Aura, iluminacao e scanner
-    - Sem GUI separada para o ESP de inimigos
+    - Mantem noclip normal
+    - Sem GUI separada para ESP de inimigos
     - Sem animacao RGB
 ]]
 
@@ -43,6 +44,10 @@ return(function()
     local auraInterval = 0.25
     local auraLastAttempt = setmetatable({}, {__mode="k"})
     local auraInProgress = setmetatable({}, {__mode="k"})
+
+    -- PROMPT INSTANT
+    local promptInstantEnabled = false
+    local originalHoldDurations = setmetatable({}, {__mode="k"})
 
     local palette = {
         background = Color3.fromRGB(255,232,244),
@@ -99,6 +104,65 @@ return(function()
 
     local function lower(value)
         return string.lower(tostring(value or ""))
+    end
+
+    -- PROMPT INSTANT: APLICAR E RESTAURAR
+
+    local function applyInstantPrompt(prompt)
+        if not promptInstantEnabled or not running then return end
+        if not prompt or not prompt:IsA("ProximityPrompt") then return end
+
+        safe(function()
+            if originalHoldDurations[prompt] == nil then
+                originalHoldDurations[prompt] = prompt.HoldDuration
+            end
+
+            prompt.HoldDuration = 0
+        end)
+    end
+
+    local function restoreInstantPrompts()
+        for prompt,originalValue in pairs(originalHoldDurations) do
+            if prompt and prompt.Parent then
+                safe(function()
+                    prompt.HoldDuration = originalValue
+                end)
+            end
+            originalHoldDurations[prompt] = nil
+        end
+    end
+
+    local function togglePromptInstant()
+        promptInstantEnabled = not promptInstantEnabled
+
+        if promptInstantEnabled then
+            local count = 0
+
+            for _,inst in ipairs(Workspace:GetDescendants()) do
+                if inst:IsA("ProximityPrompt") then
+                    applyInstantPrompt(inst)
+                    count += 1
+                end
+            end
+
+            promptInstantButton.Text = "PROMPT INSTANT: LIGADO"
+            promptInstantButton.BackgroundColor3 =
+                Color3.fromRGB(150,235,175)
+
+            status.Text = "Prompt Instant ativado • "..count.." prompts verificados"
+            collectionStatusPrompt.Text =
+                "Ativo! Prompts atuais e novos recebem HoldDuration = 0."
+        else
+            restoreInstantPrompts()
+
+            promptInstantButton.Text = "PROMPT INSTANT: DESLIGADO"
+            promptInstantButton.BackgroundColor3 =
+                Color3.fromRGB(255,205,225)
+
+            status.Text = "Prompt Instant desativado • valores originais restaurados"
+            collectionStatusPrompt.Text =
+                "Desligado. Os tempos originais foram restaurados."
+        end
     end
 
     local function getPlayerFromModel(model)
@@ -241,13 +305,10 @@ return(function()
             return false
         end
 
-        -- Regra 1: tag Monster
         if hasMonsterTag(model) then
             return rootPart(model) ~= nil
         end
 
-        -- Regra 2: dentro de Workspace.Monsters,
-        -- com Humanoid e atributo State presente.
         if isInsideMonstersFolder(model) then
             local humanoid = getHumanoid(model)
             local attributes = getAttributes(model)
@@ -361,7 +422,7 @@ return(function()
     title.Size = UDim2.new(1,-150,1,0)
     title.Position = UDim2.fromOffset(12,0)
     title.BackgroundTransparency = 1
-    title.Text = "PRINCESINHAW UNIVERSAL ESP V13 💗"
+    title.Text = "PRINCESINHAW UNIVERSAL ESP V14 💗"
     title.TextColor3 = palette.dark
     title.Font = Enum.Font.GothamBold
     title.TextSize = 15
@@ -479,7 +540,7 @@ return(function()
             name == "ESP" and "ESP AUTOMATICO"
             or name == "Visual" and "ILUMINACAO"
             or name == "Scanner" and "SCANNER DE NPCS"
-            or name == "Coleta" and "AURA DE COLETA"
+            or name == "Coleta" and "COLETA E PROMPTS"
             or "MOVIMENTO"
     end
 
@@ -527,7 +588,7 @@ return(function()
     reportBox.MultiLine = true
     reportBox.ClearTextOnFocus = false
     reportBox.TextEditable = true
-    reportBox.Text = "PRINCESINHAW SCANNER V13\nAperte 0 para iniciar."
+    reportBox.Text = "PRINCESINHAW SCANNER V14\nAperte 0 para iniciar."
     reportBox.Parent = scannerPage
     Instance.new("UICorner",reportBox).CornerRadius = UDim.new(0,8)
 
@@ -650,16 +711,37 @@ return(function()
         UDim2.new(1,-16,0,40),UDim2.fromOffset(8,112),
         Color3.fromRGB(220,190,255))
 
-    -- AURA DE COLETA
+    -- COLETA: PROMPT INSTANT E AURA
+
+    local promptInstantButton = makeButton(collectionPage,
+        "PromptInstantToggle",
+        "PROMPT INSTANT: DESLIGADO",
+        UDim2.new(1,-16,0,40),
+        UDim2.fromOffset(8,8),
+        Color3.fromRGB(255,205,225))
+
+    local collectionStatusPrompt = Instance.new("TextLabel")
+    collectionStatusPrompt.Size = UDim2.new(1,-16,0,34)
+    collectionStatusPrompt.Position = UDim2.fromOffset(8,50)
+    collectionStatusPrompt.BackgroundTransparency = 1
+    collectionStatusPrompt.Text = "Reduz o tempo de espera dos prompts para zero."
+    collectionStatusPrompt.TextColor3 = palette.muted
+    collectionStatusPrompt.Font = Enum.Font.Gotham
+    collectionStatusPrompt.TextSize = 10
+    collectionStatusPrompt.TextWrapped = true
+    collectionStatusPrompt.TextXAlignment = Enum.TextXAlignment.Left
+    collectionStatusPrompt.Parent = collectionPage
+
+    promptInstantButton.Activated:Connect(togglePromptInstant)
 
     local auraButton = makeButton(collectionPage,"AuraToggle",
         "AURA DE COLETA: DESLIGADA",
-        UDim2.new(1,-16,0,42),UDim2.fromOffset(8,8),
+        UDim2.new(1,-16,0,42),UDim2.fromOffset(8,92),
         Color3.fromRGB(190,235,195))
 
     local auraRadiusTitle = Instance.new("TextLabel")
     auraRadiusTitle.Size = UDim2.new(1,-16,0,30)
-    auraRadiusTitle.Position = UDim2.fromOffset(8,65)
+    auraRadiusTitle.Position = UDim2.fromOffset(8,145)
     auraRadiusTitle.BackgroundTransparency = 1
     auraRadiusTitle.Text = "RAIO DE COLETA: 15 STUDS"
     auraRadiusTitle.TextColor3 = palette.dark
@@ -670,7 +752,7 @@ return(function()
 
     local auraTrack = Instance.new("Frame")
     auraTrack.Size = UDim2.new(1,-30,0,12)
-    auraTrack.Position = UDim2.fromOffset(15,108)
+    auraTrack.Position = UDim2.fromOffset(15,188)
     auraTrack.BackgroundColor3 = Color3.fromRGB(240,205,225)
     auraTrack.BorderSizePixel = 0
     auraTrack.Parent = collectionPage
@@ -694,7 +776,7 @@ return(function()
 
     local auraHint = Instance.new("TextLabel")
     auraHint.Size = UDim2.new(1,-16,0,42)
-    auraHint.Position = UDim2.fromOffset(8,132)
+    auraHint.Position = UDim2.fromOffset(8,212)
     auraHint.BackgroundTransparency = 1
     auraHint.Text = "Procura itens proximos e tenta interagir com prompts ou cliques compativeis."
     auraHint.TextColor3 = palette.muted
@@ -706,7 +788,7 @@ return(function()
 
     auraStatus = Instance.new("TextLabel")
     auraStatus.Size = UDim2.new(1,-16,0,40)
-    auraStatus.Position = UDim2.fromOffset(8,185)
+    auraStatus.Position = UDim2.fromOffset(8,260)
     auraStatus.BackgroundTransparency = 1
     auraStatus.Text = "Aura desligada."
     auraStatus.TextColor3 = palette.dark
@@ -1022,7 +1104,7 @@ return(function()
                 local candidates = {}
                 local all = Workspace:GetDescendants()
 
-                addLine("PRINCESINHAW SCANNER V13")
+                addLine("PRINCESINHAW SCANNER V14")
                 addLine("MODO: SOMENTE LEITURA")
                 addLine("HORARIO: "..os.date("%H:%M:%S"))
                 addLine("JOGADORES REAIS: "..#Players:GetPlayers())
@@ -1112,7 +1194,7 @@ return(function()
                         .."\n[RELATORIO LIMITADO]"
                 end
                 reportBox.Text = report
-                status.Text = "Scan V13 concluido!"
+                status.Text = "Scan V14 concluido!"
             else
                 report = "ERRO NO SCAN:\n"..tostring(result)
                 reportBox.Text = report
@@ -1246,7 +1328,6 @@ return(function()
     lightButton.Activated:Connect(toggleLighting)
 
     -- NOCLIP: CORPO SEM COLISAO, PES MANTIDOS COMO APOIO
-    -- O estado original de cada parte e restaurado ao desligar.
 
     local function isFootPart(part)
         local name = lower(part.Name)
@@ -1273,8 +1354,6 @@ return(function()
                     originalCollision[part] = part.CanCollide
                 end
 
-                -- Mantem os pes com colisao para suporte no piso.
-                -- Todas as outras partes atravessam paredes/objetos.
                 part.CanCollide = isFootPart(part)
                     and originalCollision[part]
                     or false
@@ -1639,7 +1718,7 @@ return(function()
         end
     end)
 
-    -- NOVOS MODELOS E TAGS
+    -- NOVOS OBJETOS: PROMPTS E MODELOS
 
     local function inspectNewModel(obj)
         if not running or not obj or not obj.Parent then return end
@@ -1658,8 +1737,16 @@ return(function()
     end
 
     Workspace.DescendantAdded:Connect(function(obj)
-        if obj:IsA("Model") then
-            task.defer(function() inspectNewModel(obj) end)
+        if obj:IsA("ProximityPrompt") then
+            task.defer(function()
+                if running and promptInstantEnabled then
+                    applyInstantPrompt(obj)
+                end
+            end)
+        elseif obj:IsA("Model") then
+            task.defer(function()
+                inspectNewModel(obj)
+            end)
         end
     end)
 
@@ -1731,6 +1818,9 @@ return(function()
         running = false
         auraEnabled = false
         noclipEnabled = false
+        promptInstantEnabled = false
+
+        restoreInstantPrompts()
 
         for inst in pairs(highlights) do
             removeHighlight(inst)
@@ -1745,7 +1835,7 @@ return(function()
         restoreCollision()
     end)
 
-    status.Text = "HUB PRONTO! PRINCESINHAW V13 💗"
+    status.Text = "HUB PRONTO! PRINCESINHAW V14 💗"
 
     return
 end)()
