@@ -1,21 +1,18 @@
-
 --[[
-    PRINCESINHAW UNIVERSAL ESP V14
-    BASE: V13
+    PRINCESINHAW UNIVERSAL ESP V16
+    BASE: V15
     MODO: SCANNER SOMENTE LEITURA
 
-    V14:
-    - PROMPT INSTANT integrado na aba Coleta
-    - HoldDuration = 0 nos ProximityPrompts atuais
-    - Aplica automaticamente em novos ProximityPrompts
-    - Restaura HoldDuration original ao desligar
-    - Restaura HoldDuration ao destruir o GUI
-    - PROMPT INSTANT independente da Aura de Coleta
-    - Mantem ESP de inimigos V2
-    - Mantem velocidade +100%, Aura, iluminacao e scanner
-    - Mantem noclip normal
-    - Sem GUI separada para ESP de inimigos
-    - Sem animacao RGB
+    V16:
+    - Identifica jogador inimigo por Player.role = "evil"
+    - Identifica jogador inimigo por Character.evil = true
+    - Mostra no ESP qual indicador foi encontrado
+    - Scanner registra o indicador exato
+    - Atualiza quando os atributos mudam
+    - Não usa noeyes, vullabones ou hatdrop como confirmação
+    - Não considera P1, P2 ou P3 como regra
+    - Mantém os recursos da V15
+    - Mantém o return final
 ]]
 
 return(function()
@@ -63,23 +60,79 @@ return(function()
         down = Color3.fromRGB(175,105,255),
         item = Color3.fromRGB(75,220,125),
         enemy = Color3.fromRGB(255,65,135),
+        botEnemy = Color3.fromRGB(255,65,135),
+        playerEnemy = Color3.fromRGB(255,35,35),
         suspect = Color3.fromRGB(255,145,35),
         player = Color3.fromRGB(60,210,255),
     }
 
     local categories = {
-        Doors = {title="ESP PORTAS",color=palette.door,key="1",enabled=false},
-        Hide = {title="ESP HIDE",color=palette.hide,key="2",enabled=false},
-        Buy = {title="ESP BUY",color=palette.buy,key="3",enabled=false},
-        Down = {title="ESP GO DOWN",color=palette.down,key="4",enabled=false},
-        Items = {title="ESP ITENS",color=palette.item,key="5",enabled=false},
-        Enemies = {title="ESP INIMIGOS / NPCS",color=palette.enemy,key="6",enabled=false},
-        Suspects = {title="ESP SUSPEITOS",color=palette.suspect,key="7",enabled=false},
-        Players = {title="ESP JOGADORES",color=palette.player,key="8",enabled=false},
+        Doors = {
+            title="ESP PORTAS",
+            color=palette.door,
+            key="1",
+            enabled=false
+        },
+        Hide = {
+            title="ESP HIDE",
+            color=palette.hide,
+            key="2",
+            enabled=false
+        },
+        Buy = {
+            title="ESP BUY",
+            color=palette.buy,
+            key="3",
+            enabled=false
+        },
+        Down = {
+            title="ESP GO DOWN",
+            color=palette.down,
+            key="4",
+            enabled=false
+        },
+        Items = {
+            title="ESP ITENS",
+            color=palette.item,
+            key="5",
+            enabled=false
+        },
+        BotEnemies = {
+            title="ESP BOT INIMIGO",
+            color=palette.botEnemy,
+            key="6",
+            enabled=false
+        },
+        Suspects = {
+            title="ESP SUSPEITOS",
+            color=palette.suspect,
+            key="7",
+            enabled=false
+        },
+        Players = {
+            title="ESP JOGADORES",
+            color=palette.player,
+            key="8",
+            enabled=false
+        },
+        PlayerEnemies = {
+            title="ESP JOGADOR INIMIGO",
+            color=palette.playerEnemy,
+            key="GUI",
+            enabled=false
+        },
     }
 
     local categoryOrder = {
-        "Doors","Hide","Buy","Down","Items","Enemies","Suspects","Players"
+        "Doors",
+        "Hide",
+        "Buy",
+        "Down",
+        "Items",
+        "BotEnemies",
+        "Suspects",
+        "Players",
+        "PlayerEnemies",
     }
 
     local highlights = {}
@@ -96,6 +149,9 @@ return(function()
     local gui,main,status,reportBox,copyButton,scanButton
     local auraStatus
 
+    local promptInstantButton
+    local collectionStatusPrompt
+
     local function safe(fn,fallback)
         local ok,result = pcall(fn)
         if ok then return result end
@@ -106,7 +162,191 @@ return(function()
         return string.lower(tostring(value or ""))
     end
 
-    -- PROMPT INSTANT: APLICAR E RESTAURAR
+    local function getAttributes(model)
+        return safe(function()
+            return model:GetAttributes()
+        end,{})
+    end
+
+    local function getPlayerFromModel(model)
+        for _,plr in ipairs(Players:GetPlayers()) do
+            if plr.Character == model then
+                return plr
+            end
+        end
+        return nil
+    end
+
+    local function isPlayerModel(model)
+        return getPlayerFromModel(model) ~= nil
+    end
+
+    local function isExcluded(inst)
+        local current = inst
+
+        while current and current ~= Workspace do
+            local name = lower(current.Name)
+
+            if name == "coinshop"
+                or name == "props"
+                or name == "camera"
+                or name == "viewmodel"
+                or name == "viewmodels"
+                or name == "effects"
+                or name == "projectileeffects" then
+                return true
+            end
+
+            current = current.Parent
+        end
+
+        return false
+    end
+
+    local function rootPart(inst)
+        if not inst then return nil end
+
+        if inst:IsA("BasePart") then
+            return inst
+        end
+
+        if inst:IsA("Model") then
+            return inst.PrimaryPart
+                or inst:FindFirstChild("HumanoidRootPart",true)
+                or inst:FindFirstChild("UpperTorso",true)
+                or inst:FindFirstChild("Torso",true)
+                or inst:FindFirstChildWhichIsA("BasePart",true)
+        end
+
+        if inst:IsA("Tool") then
+            return inst:FindFirstChildWhichIsA("BasePart",true)
+        end
+
+        return nil
+    end
+
+    local function getHumanoid(model)
+        return model:FindFirstChildOfClass("Humanoid")
+    end
+
+    local function getAnimatorController(model)
+        return model:FindFirstChildWhichIsA("AnimationController",true)
+    end
+
+    local function hasAttributeInParents(inst,accepted)
+        local current = inst
+
+        for _ = 1,8 do
+            if not current then break end
+
+            for name,value in pairs(getAttributes(current)) do
+                if accepted[lower(name)] and value == true then
+                    return true
+                end
+            end
+
+            current = current.Parent
+        end
+
+        return false
+    end
+
+    -- INDICADORES DE INIMIGO PARA NPCS
+
+    local enemyAttributes = {
+        enemy=true,
+        hostile=true,
+        boss=true,
+        isenemy=true,
+        ishostile=true,
+        isboss=true,
+        traitor=true,
+        istraitor=true,
+        killer=true,
+        iskiller=true,
+        murderer=true,
+        ismurderer=true,
+        impostor=true,
+        isimpostor=true,
+    }
+
+    -- Mantido para compatibilidade com a estrutura anterior.
+    -- A classificação de jogadores V16 não usa mais esta lista.
+
+    local playerEnemyAttributes = {
+        enemy=true,
+        hostile=true,
+        isenemy=true,
+        ishostile=true,
+        traitor=true,
+        istraitor=true,
+        killer=true,
+        iskiller=true,
+        murderer=true,
+        ismurderer=true,
+        impostor=true,
+        isimpostor=true,
+    }
+
+    local pickupAttributes = {
+        collectible=true,
+        collectable=true,
+        ispickup=true,
+        pickup=true,
+        canpickup=true,
+        cancollect=true,
+        loot=true,
+    }
+
+    local function hasEnemyValueMarker(inst,accepted)
+        if not inst then return false end
+
+        local objects = {inst}
+
+        for _,obj in ipairs(inst:GetDescendants()) do
+            objects[#objects+1] = obj
+        end
+
+        for _,obj in ipairs(objects) do
+            if obj:IsA("BoolValue")
+                and accepted[lower(obj.Name)]
+                and obj.Value == true then
+                return true
+            end
+
+            if (obj:IsA("StringValue") or obj:IsA("ObjectValue")) then
+                local name = lower(obj.Name)
+
+                if accepted[name] then
+                    local value = lower(obj.Value)
+
+                    if value == "true"
+                        or value == "enemy"
+                        or value == "hostile"
+                        or value == "traitor"
+                        or value == "killer"
+                        or value == "murderer"
+                        or value == "impostor" then
+                        return true
+                    end
+                end
+            end
+        end
+
+        return false
+    end
+
+    local function hasExplicitEnemyMarker(inst,accepted)
+        if not inst then return false end
+
+        if hasAttributeInParents(inst,accepted) then
+            return true
+        end
+
+        return hasEnemyValueMarker(inst,accepted)
+    end
+
+    -- PROMPT INSTANT
 
     local function applyInstantPrompt(prompt)
         if not promptInstantEnabled or not running then return end
@@ -128,6 +368,7 @@ return(function()
                     prompt.HoldDuration = originalValue
                 end)
             end
+
             originalHoldDurations[prompt] = nil
         end
     end
@@ -145,108 +386,49 @@ return(function()
                 end
             end
 
-            promptInstantButton.Text = "PROMPT INSTANT: LIGADO"
-            promptInstantButton.BackgroundColor3 =
-                Color3.fromRGB(150,235,175)
+            if promptInstantButton then
+                promptInstantButton.Text = "PROMPT INSTANT: LIGADO"
+                promptInstantButton.BackgroundColor3 =
+                    Color3.fromRGB(150,235,175)
+            end
 
-            status.Text = "Prompt Instant ativado • "..count.." prompts verificados"
-            collectionStatusPrompt.Text =
-                "Ativo! Prompts atuais e novos recebem HoldDuration = 0."
+            if status then
+                status.Text = "Prompt Instant ativado • "
+                    ..count.." prompts verificados"
+            end
+
+            if collectionStatusPrompt then
+                collectionStatusPrompt.Text =
+                    "Ativo! Prompts atuais e novos recebem HoldDuration = 0."
+            end
         else
             restoreInstantPrompts()
 
-            promptInstantButton.Text = "PROMPT INSTANT: DESLIGADO"
-            promptInstantButton.BackgroundColor3 =
-                Color3.fromRGB(255,205,225)
-
-            status.Text = "Prompt Instant desativado • valores originais restaurados"
-            collectionStatusPrompt.Text =
-                "Desligado. Os tempos originais foram restaurados."
-        end
-    end
-
-    local function getPlayerFromModel(model)
-        for _,plr in ipairs(Players:GetPlayers()) do
-            if plr.Character == model then return plr end
-        end
-        return nil
-    end
-
-    local function isPlayerModel(model)
-        return getPlayerFromModel(model) ~= nil
-    end
-
-    local function isExcluded(inst)
-        local current = inst
-        while current and current ~= Workspace do
-            local name = lower(current.Name)
-            if name == "coinshop" or name == "props"
-                or name == "camera" or name == "viewmodel"
-                or name == "viewmodels" or name == "effects"
-                or name == "projectileeffects" then
-                return true
+            if promptInstantButton then
+                promptInstantButton.Text = "PROMPT INSTANT: DESLIGADO"
+                promptInstantButton.BackgroundColor3 =
+                    Color3.fromRGB(255,205,225)
             end
-            current = current.Parent
-        end
-        return false
-    end
 
-    local function rootPart(inst)
-        if not inst then return nil end
-        if inst:IsA("BasePart") then return inst end
-        if inst:IsA("Model") then
-            return inst.PrimaryPart
-                or inst:FindFirstChild("HumanoidRootPart",true)
-                or inst:FindFirstChild("UpperTorso",true)
-                or inst:FindFirstChild("Torso",true)
-                or inst:FindFirstChildWhichIsA("BasePart",true)
-        end
-        if inst:IsA("Tool") then
-            return inst:FindFirstChildWhichIsA("BasePart",true)
-        end
-        return nil
-    end
-
-    local function getHumanoid(model)
-        return model:FindFirstChildOfClass("Humanoid")
-    end
-
-    local function getAnimatorController(model)
-        return model:FindFirstChildWhichIsA("AnimationController",true)
-    end
-
-    local function getAttributes(model)
-        return safe(function() return model:GetAttributes() end,{})
-    end
-
-    local function hasAttributeInParents(inst,accepted)
-        local current = inst
-        for _ = 1,8 do
-            if not current then break end
-            for name,value in pairs(getAttributes(current)) do
-                if accepted[lower(name)] and value == true then
-                    return true
-                end
+            if status then
+                status.Text =
+                    "Prompt Instant desativado • valores originais restaurados"
             end
-            current = current.Parent
+
+            if collectionStatusPrompt then
+                collectionStatusPrompt.Text =
+                    "Desligado. Os tempos originais foram restaurados."
+            end
         end
-        return false
     end
 
-    local enemyAttributes = {
-        enemy=true,hostile=true,boss=true,isenemy=true,
-        isboss=true,npc=true,isnpc=true,
-    }
-
-    local pickupAttributes = {
-        collectible=true,collectable=true,ispickup=true,
-        pickup=true,canpickup=true,cancollect=true,loot=true,
-    }
+    -- SUSPEITOS
 
     local function classifySuspect(model)
         if not model or not model:IsA("Model")
             or model == LocalPlayer.Character
-            or isPlayerModel(model) or isExcluded(model) then
+            or isPlayerModel(model)
+            or isExcluded(model) then
             return false
         end
 
@@ -255,6 +437,7 @@ return(function()
         local function inspect(obj)
             for name,value in pairs(getAttributes(obj)) do
                 local key = lower(name)
+
                 if key == "state" and lower(value) == "hidden" then
                     hidden = true
                 elseif key == "skinned" and value == true then
@@ -264,30 +447,40 @@ return(function()
         end
 
         inspect(model)
+
         for _,obj in ipairs(model:GetDescendants()) do
             inspect(obj)
-            if hidden and skinned then return true end
+
+            if hidden and skinned then
+                return true
+            end
         end
+
         return hidden and skinned
     end
 
     local function isNPCCandidate(model)
         if not model or not model:IsA("Model")
             or model == LocalPlayer.Character
-            or isPlayerModel(model) or isExcluded(model) then
+            or isPlayerModel(model)
+            or isExcluded(model) then
             return false
         end
 
         return rootPart(model) ~= nil
-            and (getHumanoid(model) ~= nil
-            or getAnimatorController(model) ~= nil)
+            and (
+                getHumanoid(model) ~= nil
+                or getAnimatorController(model) ~= nil
+            )
     end
 
-    -- DETECCAO ESPECIFICA DO ESP DE INIMIGOS V2
+    -- ESP BOT INIMIGO V2
 
     local function isInsideMonstersFolder(model)
         local folder = Workspace:FindFirstChild("Monsters")
-        return folder ~= nil and model:IsDescendantOf(folder)
+
+        return folder ~= nil
+            and model:IsDescendantOf(folder)
     end
 
     local function hasMonsterTag(model)
@@ -296,7 +489,7 @@ return(function()
         end,false)
     end
 
-    local function classifyEnemy(model)
+    local function classifyEnemyV2(model)
         if not model or not model:IsA("Model")
             or model == LocalPlayer.Character
             or isPlayerModel(model)
@@ -321,15 +514,73 @@ return(function()
         return false
     end
 
+    local function classifyBotEnemy(model)
+        if not isNPCCandidate(model) then
+            return false
+        end
+
+        if classifyEnemyV2(model) then
+            return true
+        end
+
+        return hasExplicitEnemyMarker(model,enemyAttributes)
+    end
+
+    -- CLASSIFICACAO DE JOGADOR INIMIGO V16
+    -- Sinais observados:
+    -- Player.role = "evil"
+    -- Character.evil = true
+    --
+    -- Atributos auxiliares não confirmam inimigo.
+
+    local function getPlayerEnemyIndicator(player)
+        if not player or player == LocalPlayer then
+            return nil
+        end
+
+        local role = safe(function()
+            return player:GetAttribute("role")
+        end,nil)
+
+        if typeof(role) == "string"
+            and string.lower(role) == "evil" then
+            return "Player.role = evil"
+        end
+
+        local character = player.Character
+
+        if character and character.Parent then
+            local evil = safe(function()
+                return character:GetAttribute("evil")
+            end,nil)
+
+            if evil == true then
+                return "Character.evil = true"
+            end
+        end
+
+        return nil
+    end
+
+    local function classifyPlayerEnemy(player)
+        return getPlayerEnemyIndicator(player) ~= nil
+    end
+
     local function candidateFrom(inst)
         local current = inst
+
         while current and current ~= Workspace do
             if current:IsA("Tool") or current:IsA("Model") then
                 return current
             end
+
             current = current.Parent
         end
-        if inst and inst:IsA("BasePart") then return inst end
+
+        if inst and inst:IsA("BasePart") then
+            return inst
+        end
+
         return nil
     end
 
@@ -343,16 +594,23 @@ return(function()
             return "Hide"
         elseif action == "go down" or action == "go down!" then
             return "Down"
-        elseif action == "buy" or string.sub(action,1,4) == "buy " then
+        elseif action == "buy"
+            or string.sub(action,1,4) == "buy " then
             return "Buy"
-        elseif action == "pick up" or action == "pickup"
-            or action == "collect" or action == "grab"
-            or action == "take" or action == "loot"
-            or action == "pegar" or action == "coletar"
-            or action == "recolher" or action == "obter"
+        elseif action == "pick up"
+            or action == "pickup"
+            or action == "collect"
+            or action == "grab"
+            or action == "take"
+            or action == "loot"
+            or action == "pegar"
+            or action == "coletar"
+            or action == "recolher"
+            or action == "obter"
             or action == "claim" then
             return "Items"
         end
+
         return nil
     end
 
@@ -383,13 +641,18 @@ return(function()
 
     local function updateResponsiveScale()
         if not main or not main.Parent then return end
+
         local camera = Workspace.CurrentCamera
         if not camera then return end
 
         local viewport = camera.ViewportSize
+
         maximumScale = math.max(0.55,math.min(
-            1.35,(viewport.X-20)/560,(viewport.Y-20)/460
+            1.35,
+            (viewport.X-20)/560,
+            (viewport.Y-20)/460
         ))
+
         userScale = math.clamp(userScale,0.55,maximumScale)
         mainScale.Scale = userScale
     end
@@ -397,11 +660,16 @@ return(function()
     local function watchViewport()
         local camera = Workspace.CurrentCamera
         if not camera then return end
-        camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateResponsiveScale)
+
+        camera:GetPropertyChangedSignal("ViewportSize"):Connect(
+            updateResponsiveScale
+        )
+
         updateResponsiveScale()
     end
 
     watchViewport()
+
     Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
         task.defer(watchViewport)
     end)
@@ -422,7 +690,7 @@ return(function()
     title.Size = UDim2.new(1,-150,1,0)
     title.Position = UDim2.fromOffset(12,0)
     title.BackgroundTransparency = 1
-    title.Text = "PRINCESINHAW UNIVERSAL ESP V14 💗"
+    title.Text = "PRINCESINHAW UNIVERSAL ESP V16 💗"
     title.TextColor3 = palette.dark
     title.Font = Enum.Font.GothamBold
     title.TextSize = 15
@@ -434,22 +702,36 @@ return(function()
         button.Name = name
         button.Size = size
         button.Position = pos
-        button.BackgroundColor3 = color or Color3.fromRGB(255,190,220)
+        button.BackgroundColor3 =
+            color or Color3.fromRGB(255,190,220)
         button.TextColor3 = palette.text
         button.Font = Enum.Font.GothamBold
         button.TextSize = 11
         button.Text = text
         button.Parent = parent
+
         Instance.new("UICorner",button).CornerRadius = UDim.new(0,8)
+
         return button
     end
 
-    local minimize = makeButton(top,"Minimize","—",
-        UDim2.fromOffset(32,28),UDim2.new(1,-108,0,7))
-    local smaller = makeButton(top,"Smaller","−",
-        UDim2.fromOffset(30,28),UDim2.new(1,-72,0,7))
-    local larger = makeButton(top,"Larger","+",
-        UDim2.fromOffset(30,28),UDim2.new(1,-38,0,7))
+    local minimize = makeButton(
+        top,"Minimize","—",
+        UDim2.fromOffset(32,28),
+        UDim2.new(1,-108,0,7)
+    )
+
+    local smaller = makeButton(
+        top,"Smaller","−",
+        UDim2.fromOffset(30,28),
+        UDim2.new(1,-72,0,7)
+    )
+
+    local larger = makeButton(
+        top,"Larger","+",
+        UDim2.fromOffset(30,28),
+        UDim2.new(1,-38,0,7)
+    )
 
     local sidebar = Instance.new("Frame")
     sidebar.Size = UDim2.new(0,138,1,-52)
@@ -508,6 +790,7 @@ return(function()
         page.AutomaticCanvasSize = Enum.AutomaticSize.Y
         page.CanvasSize = UDim2.new(0,0,0,0)
         page.Parent = content
+
         pages[name] = page
         return page
     end
@@ -519,8 +802,12 @@ return(function()
     local collectionPage = createPage("Coleta")
 
     local function addSidebarButton(name,text,y)
-        local button = makeButton(sidebar,name,text,
-            UDim2.new(1,-12,0,36),UDim2.fromOffset(6,y))
+        local button = makeButton(
+            sidebar,name,text,
+            UDim2.new(1,-12,0,36),
+            UDim2.fromOffset(6,y)
+        )
+
         button.TextSize = 12
         return button
     end
@@ -536,6 +823,7 @@ return(function()
             page.Visible = key == name
             page.CanvasPosition = Vector2.zero
         end
+
         pageTitle.Text =
             name == "ESP" and "ESP AUTOMATICO"
             or name == "Visual" and "ILUMINACAO"
@@ -544,35 +832,59 @@ return(function()
             or "MOVIMENTO"
     end
 
-    tabESP.Activated:Connect(function() showTab("ESP") end)
-    tabVisual.Activated:Connect(function() showTab("Visual") end)
-    tabMove.Activated:Connect(function() showTab("Movimento") end)
-    tabScanner.Activated:Connect(function() showTab("Scanner") end)
-    tabCollection.Activated:Connect(function() showTab("Coleta") end)
+    tabESP.Activated:Connect(function()
+        showTab("ESP")
+    end)
+
+    tabVisual.Activated:Connect(function()
+        showTab("Visual")
+    end)
+
+    tabMove.Activated:Connect(function()
+        showTab("Movimento")
+    end)
+
+    tabScanner.Activated:Connect(function()
+        showTab("Scanner")
+    end)
+
+    tabCollection.Activated:Connect(function()
+        showTab("Coleta")
+    end)
+
     showTab("ESP")
 
     for index,key in ipairs(categoryOrder) do
         local info = categories[key]
+
         local button = makeButton(
-            espPage,key.."Toggle",
+            espPage,
+            key.."Toggle",
             info.title.." ["..info.key.."]: DESLIGADO",
             UDim2.new(1,-16,0,36),
             UDim2.fromOffset(8,2+((index-1)*40)),
             info.color
         )
+
         button.TextColor3 = Color3.fromRGB(65,45,60)
         categoryButtons[key] = button
     end
 
     -- SCANNER
 
-    scanButton = makeButton(scannerPage,"ScanButton","0 - INICIAR SCAN",
-        UDim2.new(0.48,0,0,34),UDim2.fromOffset(4,2),
-        Color3.fromRGB(225,145,190))
+    scanButton = makeButton(
+        scannerPage,"ScanButton","0 - INICIAR SCAN",
+        UDim2.new(0.48,0,0,34),
+        UDim2.fromOffset(4,2),
+        Color3.fromRGB(225,145,190)
+    )
 
-    copyButton = makeButton(scannerPage,"CopyButton","COPIAR RELATORIO",
-        UDim2.new(0.48,0,0,34),UDim2.new(0.52,-2,0,2),
-        Color3.fromRGB(190,125,175))
+    copyButton = makeButton(
+        scannerPage,"CopyButton","COPIAR RELATORIO",
+        UDim2.new(0.48,0,0,34),
+        UDim2.new(0.52,-2,0,2),
+        Color3.fromRGB(190,125,175)
+    )
 
     reportBox = Instance.new("TextBox")
     reportBox.Name = "ScannerReport"
@@ -588,16 +900,21 @@ return(function()
     reportBox.MultiLine = true
     reportBox.ClearTextOnFocus = false
     reportBox.TextEditable = true
-    reportBox.Text = "PRINCESINHAW SCANNER V14\nAperte 0 para iniciar."
+    reportBox.Text = "PRINCESINHAW SCANNER V16\nAperte 0 para iniciar."
     reportBox.Parent = scannerPage
+
     Instance.new("UICorner",reportBox).CornerRadius = UDim.new(0,8)
 
     -- ILUMINACAO
 
-    local lightButton = makeButton(visualPage,"LightingToggle",
+    local lightButton = makeButton(
+        visualPage,
+        "LightingToggle",
         "ILUMINAR CENARIO [9]: DESLIGADO",
-        UDim2.new(1,-16,0,40),UDim2.fromOffset(8,8),
-        Color3.fromRGB(255,225,150))
+        UDim2.new(1,-16,0,40),
+        UDim2.fromOffset(8,8),
+        Color3.fromRGB(255,225,150)
+    )
 
     -- VELOCIDADE
 
@@ -618,6 +935,7 @@ return(function()
     speedTrack.BackgroundColor3 = Color3.fromRGB(240,205,225)
     speedTrack.BorderSizePixel = 0
     speedTrack.Parent = movementPage
+
     Instance.new("UICorner",speedTrack).CornerRadius = UDim.new(1,0)
 
     local speedFill = Instance.new("Frame")
@@ -625,6 +943,7 @@ return(function()
     speedFill.BackgroundColor3 = palette.pink
     speedFill.BorderSizePixel = 0
     speedFill.Parent = speedTrack
+
     Instance.new("UICorner",speedFill).CornerRadius = UDim.new(1,0)
 
     local speedKnob = Instance.new("TextButton")
@@ -634,6 +953,7 @@ return(function()
     speedKnob.BackgroundColor3 = palette.dark
     speedKnob.Text = ""
     speedKnob.Parent = speedTrack
+
     Instance.new("UICorner",speedKnob).CornerRadius = UDim.new(1,0)
 
     local speedHint = Instance.new("TextLabel")
@@ -649,15 +969,20 @@ return(function()
 
     local function applySpeed()
         local character = LocalPlayer.Character
-        local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+        local humanoid = character
+            and character:FindFirstChildOfClass("Humanoid")
+
         if humanoid then
             local base = humanoid:GetAttribute("PrincesinhawBaseSpeed")
+
             if not base then
                 base = humanoid.WalkSpeed
                 humanoid:SetAttribute("PrincesinhawBaseSpeed",base)
             end
+
             humanoid.WalkSpeed = base*(1+speedPercent/100)
         end
+
         speedTitle.Text = "VELOCIDADE: +"..speedPercent.."%"
         speedFill.Size = UDim2.new(speedPercent/100,0,1,0)
         speedKnob.Position = UDim2.new(speedPercent/100,0,0.5,0)
@@ -667,8 +992,13 @@ return(function()
 
     local function setSpeedFromX(x)
         local width = math.max(1,speedTrack.AbsoluteSize.X)
+
         local relative = math.clamp(
-            (x-speedTrack.AbsolutePosition.X)/width,0,1)
+            (x-speedTrack.AbsolutePosition.X)/width,
+            0,
+            1
+        )
+
         speedPercent = math.floor(relative*100+0.5)
         applySpeed()
     end
@@ -692,7 +1022,8 @@ return(function()
     UserInputService.InputChanged:Connect(function(input)
         if adjustingSpeed and (
             input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
+            or input.UserInputType == Enum.UserInputType.Touch
+        ) then
             setSpeedFromX(input.Position.X)
         end
     end)
@@ -704,27 +1035,34 @@ return(function()
         end
     end)
 
-    -- NOCLIP NORMAL
+    -- NOCLIP
 
-    local noclipButton = makeButton(movementPage,"NoclipToggle",
+    local noclipButton = makeButton(
+        movementPage,
+        "NoclipToggle",
         "NOCLIP: DESLIGADO",
-        UDim2.new(1,-16,0,40),UDim2.fromOffset(8,112),
-        Color3.fromRGB(220,190,255))
+        UDim2.new(1,-16,0,40),
+        UDim2.fromOffset(8,112),
+        Color3.fromRGB(220,190,255)
+    )
 
-    -- COLETA: PROMPT INSTANT E AURA
+    -- COLETA
 
-    local promptInstantButton = makeButton(collectionPage,
+    promptInstantButton = makeButton(
+        collectionPage,
         "PromptInstantToggle",
         "PROMPT INSTANT: DESLIGADO",
         UDim2.new(1,-16,0,40),
         UDim2.fromOffset(8,8),
-        Color3.fromRGB(255,205,225))
+        Color3.fromRGB(255,205,225)
+    )
 
-    local collectionStatusPrompt = Instance.new("TextLabel")
+    collectionStatusPrompt = Instance.new("TextLabel")
     collectionStatusPrompt.Size = UDim2.new(1,-16,0,34)
     collectionStatusPrompt.Position = UDim2.fromOffset(8,50)
     collectionStatusPrompt.BackgroundTransparency = 1
-    collectionStatusPrompt.Text = "Reduz o tempo de espera dos prompts para zero."
+    collectionStatusPrompt.Text =
+        "Reduz o tempo de espera dos prompts para zero."
     collectionStatusPrompt.TextColor3 = palette.muted
     collectionStatusPrompt.Font = Enum.Font.Gotham
     collectionStatusPrompt.TextSize = 10
@@ -734,10 +1072,14 @@ return(function()
 
     promptInstantButton.Activated:Connect(togglePromptInstant)
 
-    local auraButton = makeButton(collectionPage,"AuraToggle",
+    local auraButton = makeButton(
+        collectionPage,
+        "AuraToggle",
         "AURA DE COLETA: DESLIGADA",
-        UDim2.new(1,-16,0,42),UDim2.fromOffset(8,92),
-        Color3.fromRGB(190,235,195))
+        UDim2.new(1,-16,0,42),
+        UDim2.fromOffset(8,92),
+        Color3.fromRGB(190,235,195)
+    )
 
     local auraRadiusTitle = Instance.new("TextLabel")
     auraRadiusTitle.Size = UDim2.new(1,-16,0,30)
@@ -756,6 +1098,7 @@ return(function()
     auraTrack.BackgroundColor3 = Color3.fromRGB(240,205,225)
     auraTrack.BorderSizePixel = 0
     auraTrack.Parent = collectionPage
+
     Instance.new("UICorner",auraTrack).CornerRadius = UDim.new(1,0)
 
     local auraFill = Instance.new("Frame")
@@ -763,6 +1106,7 @@ return(function()
     auraFill.BackgroundColor3 = palette.pink
     auraFill.BorderSizePixel = 0
     auraFill.Parent = auraTrack
+
     Instance.new("UICorner",auraFill).CornerRadius = UDim.new(1,0)
 
     local auraKnob = Instance.new("TextButton")
@@ -772,13 +1116,15 @@ return(function()
     auraKnob.BackgroundColor3 = palette.dark
     auraKnob.Text = ""
     auraKnob.Parent = auraTrack
+
     Instance.new("UICorner",auraKnob).CornerRadius = UDim.new(1,0)
 
     local auraHint = Instance.new("TextLabel")
     auraHint.Size = UDim2.new(1,-16,0,42)
     auraHint.Position = UDim2.fromOffset(8,212)
     auraHint.BackgroundTransparency = 1
-    auraHint.Text = "Procura itens proximos e tenta interagir com prompts ou cliques compativeis."
+    auraHint.Text =
+        "Procura itens proximos e tenta interagir com prompts ou cliques compativeis."
     auraHint.TextColor3 = palette.muted
     auraHint.Font = Enum.Font.Gotham
     auraHint.TextSize = 10
@@ -802,10 +1148,18 @@ return(function()
 
     local function updateAuraRadius(x)
         local width = math.max(1,auraTrack.AbsoluteSize.X)
+
         local relative = math.clamp(
-            (x-auraTrack.AbsolutePosition.X)/width,0,1)
+            (x-auraTrack.AbsolutePosition.X)/width,
+            0,
+            1
+        )
+
         auraRadius = math.floor(relative*50+0.5)
-        auraRadiusTitle.Text = "RAIO DE COLETA: "..auraRadius.." STUDS"
+
+        auraRadiusTitle.Text =
+            "RAIO DE COLETA: "..auraRadius.." STUDS"
+
         auraFill.Size = UDim2.new(auraRadius/50,0,1,0)
         auraKnob.Position = UDim2.new(auraRadius/50,0,0.5,0)
     end
@@ -829,7 +1183,8 @@ return(function()
     UserInputService.InputChanged:Connect(function(input)
         if adjustingAura and (
             input.UserInputType == Enum.UserInputType.MouseMovement
-            or input.UserInputType == Enum.UserInputType.Touch) then
+            or input.UserInputType == Enum.UserInputType.Touch
+        ) then
             updateAuraRadius(input.Position.X)
         end
     end)
@@ -843,14 +1198,17 @@ return(function()
 
     -- ARRASTAR JANELA
 
-    local dragging,dragInput,dragStart,startPos = false,nil,nil,nil
+    local dragging,dragInput,dragStart,startPos =
+        false,nil,nil,nil
 
     top.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
             or input.UserInputType == Enum.UserInputType.Touch then
+
             dragging = true
             dragStart = input.Position
             startPos = main.Position
+
             input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
                     dragging = false
@@ -869,17 +1227,27 @@ return(function()
     UserInputService.InputChanged:Connect(function(input)
         if dragging and input == dragInput then
             local delta = input.Position-dragStart
+
             main.Position = UDim2.new(
-                startPos.X.Scale,startPos.X.Offset+delta.X,
-                startPos.Y.Scale,startPos.Y.Offset+delta.Y)
+                startPos.X.Scale,
+                startPos.X.Offset+delta.X,
+                startPos.Y.Scale,
+                startPos.Y.Offset+delta.Y
+            )
         end
     end)
 
     -- MINIMIZAR NA COROA
 
-    local minimizedIcon = makeButton(gui,"RestoreHub","👑",
-        UDim2.fromOffset(48,48),UDim2.new(0,20,0.5,0),
-        Color3.fromRGB(255,190,220))
+    local minimizedIcon = makeButton(
+        gui,
+        "RestoreHub",
+        "👑",
+        UDim2.fromOffset(48,48),
+        UDim2.new(0,20,0.5,0),
+        Color3.fromRGB(255,190,220)
+    )
+
     minimizedIcon.TextSize = 22
     minimizedIcon.Visible = false
 
@@ -892,12 +1260,14 @@ return(function()
         main.Visible = false
         minimizedIcon.Visible = true
     end)
+
     minimizedIcon.Activated:Connect(restoreHub)
 
     smaller.Activated:Connect(function()
         userScale = math.max(0.55,userScale-0.10)
         updateResponsiveScale()
     end)
+
     larger.Activated:Connect(function()
         userScale = math.min(maximumScale,userScale+0.10)
         updateResponsiveScale()
@@ -907,27 +1277,47 @@ return(function()
 
     local function getDistanceText(inst)
         local character = LocalPlayer.Character
+
         local localRoot = character and (
             character:FindFirstChild("HumanoidRootPart")
             or character:FindFirstChild("UpperTorso")
-            or character:FindFirstChild("Torso"))
+            or character:FindFirstChild("Torso")
+        )
+
         local targetRoot = rootPart(inst)
 
         if localRoot and targetRoot then
             return tostring(math.floor(
-                (targetRoot.Position-localRoot.Position).Magnitude+0.5)).." studs"
+                (targetRoot.Position-localRoot.Position).Magnitude+0.5
+            )).." studs"
         end
+
         return "distancia indisponivel"
     end
 
     local function getEnemyLabelText(inst)
         local attributes = getAttributes(inst)
         local state = attributes.State
-        if state == nil then state = "sem State" end
+
+        if state == nil then
+            state = "sem State"
+        end
 
         return inst.Name
             .."\n"..getDistanceText(inst)
             .." | State: "..tostring(state)
+    end
+
+    local function getPlayerEnemyLabelText(player)
+        local character = player.Character
+        local indicator = getPlayerEnemyIndicator(player)
+            or "indicador indisponivel"
+
+        return "JOGADOR INIMIGO"
+            .."\n"..player.Name
+            .."\nINDICADOR: "..indicator
+            .."\n"..(character and getDistanceText(character)
+                or "distancia indisponivel")
     end
 
     local function updateEnemyLabel(data,inst)
@@ -938,10 +1328,17 @@ return(function()
     local function removeHighlight(inst)
         local data = highlights[inst]
         if not data then return end
+
         safe(function()
-            if data.highlight then data.highlight:Destroy() end
-            if data.billboard then data.billboard:Destroy() end
+            if data.highlight then
+                data.highlight:Destroy()
+            end
+
+            if data.billboard then
+                data.billboard:Destroy()
+            end
         end)
+
         highlights[inst] = nil
     end
 
@@ -964,8 +1361,11 @@ return(function()
         end
 
         if existing and (
-            not existing.highlight or not existing.highlight.Parent
-            or not existing.billboard or not existing.billboard.Parent) then
+            not existing.highlight
+            or not existing.highlight.Parent
+            or not existing.billboard
+            or not existing.billboard.Parent
+        ) then
             removeHighlight(inst)
             existing = nil
         end
@@ -975,15 +1375,23 @@ return(function()
             existing.highlight.FillColor = info.color
             existing.highlight.OutlineColor = info.color
             existing.highlight.Enabled = info.enabled
+
             existing.billboard.Adornee = part
             existing.billboard.Enabled = info.enabled
             existing.label.TextColor3 = info.color
 
-            if category == "Enemies" then
+            if category == "BotEnemies" then
                 updateEnemyLabel(existing,inst)
+            elseif category == "PlayerEnemies" then
+                local player = getPlayerFromModel(inst)
+
+                existing.label.Text = player
+                    and getPlayerEnemyLabelText(player)
+                    or "JOGADOR INIMIGO\n"..inst.Name
             else
                 existing.label.Text = info.title.."\n"..inst.Name
             end
+
             return true
         end
 
@@ -1001,7 +1409,7 @@ return(function()
         local billboard = Instance.new("BillboardGui")
         billboard.Name = "PrincesinhawESP_Label"
         billboard.Adornee = part
-        billboard.Size = UDim2.fromOffset(210,42)
+        billboard.Size = UDim2.fromOffset(230,58)
         billboard.StudsOffset = Vector3.new(0,3,0)
         billboard.AlwaysOnTop = true
         billboard.MaxDistance = 2000
@@ -1017,18 +1425,28 @@ return(function()
         label.Font = Enum.Font.GothamBold
         label.TextSize = 11
         label.TextWrapped = true
-        label.Text = category == "Enemies"
-            and getEnemyLabelText(inst)
-            or info.title.."\n"..inst.Name
+
+        if category == "BotEnemies" then
+            label.Text = getEnemyLabelText(inst)
+        elseif category == "PlayerEnemies" then
+            local player = getPlayerFromModel(inst)
+
+            label.Text = player
+                and getPlayerEnemyLabelText(player)
+                or "JOGADOR INIMIGO\n"..inst.Name
+        else
+            label.Text = info.title.."\n"..inst.Name
+        end
+
         label.Parent = billboard
 
-        local data = {
+        highlights[inst] = {
             highlight=highlight,
             billboard=billboard,
             label=label,
             category=category
         }
-        highlights[inst] = data
+
         return true
     end
 
@@ -1050,6 +1468,7 @@ return(function()
         end
 
         local root = rootPart(model)
+
         return {
             name=model.Name,
             class=model.ClassName,
@@ -1080,88 +1499,168 @@ return(function()
         end
 
         modelHistory[model] = signature
+
         return signature,previous,changed
     end
 
-    -- SCANNER SOMENTE LEITURA
+    -- SCANNER SOMENTE LEITURA V16
 
     local function runScanner()
         if scanning then return end
+
         scanning = true
-        status.Text = "Analisando NPCs e transformacoes..."
+        status.Text = "Analisando bots e jogadores..."
         reportBox.Text = "ESCANEANDO..."
 
         task.spawn(function()
             local success,result = pcall(function()
                 local lines = {}
+
                 local function addLine(value)
-                    if #lines < 1800 then
+                    if #lines < 2200 then
                         lines[#lines+1] = tostring(value)
                     end
                 end
 
-                local suspects,enemies,otherNPCs = 0,0,0
+                local suspects = 0
+                local botEnemies = 0
+                local otherNPCs = 0
+                local playerEnemies = 0
                 local candidates = {}
+
                 local all = Workspace:GetDescendants()
 
-                addLine("PRINCESINHAW SCANNER V14")
+                addLine("PRINCESINHAW SCANNER V16")
                 addLine("MODO: SOMENTE LEITURA")
                 addLine("HORARIO: "..os.date("%H:%M:%S"))
                 addLine("JOGADORES REAIS: "..#Players:GetPlayers())
+                addLine("")
+
+                addLine("========== JOGADORES INIMIGOS ==========")
+
+                for _,player in ipairs(Players:GetPlayers()) do
+                    if player ~= LocalPlayer then
+                        local character = player.Character
+                        local indicator = getPlayerEnemyIndicator(player)
+
+                        if indicator then
+                            playerEnemies += 1
+
+                            addLine("")
+                            addLine("JOGADOR INIMIGO: "..player.Name)
+                            addLine("USER ID: "..tostring(player.UserId))
+                            addLine("PERSONAGEM: "
+                                ..tostring(character and character:GetFullName()))
+                            addLine("INDICADOR CONFIRMADO: "..indicator)
+
+                            local role = safe(function()
+                                return player:GetAttribute("role")
+                            end,nil)
+
+                            local evil = character and safe(function()
+                                return character:GetAttribute("evil")
+                            end,nil)
+
+                            addLine("Player.role: "..tostring(role))
+                            addLine("Character.evil: "..tostring(evil))
+
+                            if character then
+                                local attrs = getAttributes(character)
+
+                                addLine("ATRIBUTOS AUXILIARES:")
+
+                                for _,key in ipairs({
+                                    "noeyes",
+                                    "vullabones",
+                                    "hatdrop",
+                                    "killerchance",
+                                }) do
+                                    if attrs[key] ~= nil then
+                                        addLine(key.." = "..tostring(attrs[key]))
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+
                 addLine("")
                 addLine("========== SUSPEITOS ==========")
 
                 for index,obj in ipairs(all) do
                     if obj:IsA("Model") and classifySuspect(obj) then
                         suspects += 1
+
                         addLine("")
                         addLine("SUSPEITO: "..obj:GetFullName())
                         addLine("State = Hidden")
                         addLine("Skinned = true")
                     end
-                    if index % 500 == 0 then task.wait() end
+
+                    if index % 500 == 0 then
+                        task.wait()
+                    end
                 end
 
                 addLine("")
-                addLine("========== NPCS / INIMIGOS ==========")
+                addLine("========== BOTS / NPCS ==========")
 
                 for index,obj in ipairs(all) do
                     if obj:IsA("Model") and isNPCCandidate(obj) then
                         local signature,previous,changed = recordModel(obj)
                         candidates[#candidates+1] = obj
 
-                        local confirmedEnemy = classifyEnemy(obj)
-                        if confirmedEnemy then enemies += 1
-                        else otherNPCs += 1 end
+                        local confirmedEnemy = classifyBotEnemy(obj)
+
+                        if confirmedEnemy then
+                            botEnemies += 1
+                        else
+                            otherNPCs += 1
+                        end
 
                         addLine("")
                         addLine("CANDIDATO: "..obj:GetFullName())
                         addLine("NOME ATUAL: "..signature.name)
-                        addLine("INIMIGO V2: "..tostring(confirmedEnemy))
-                        addLine("TAG MONSTER: "..tostring(hasMonsterTag(obj)))
+                        addLine("BOT INIMIGO: "..tostring(confirmedEnemy))
+                        addLine("REGRA V2: "
+                            ..tostring(classifyEnemyV2(obj)))
+                        addLine("MARCADOR EXPLICITO: "
+                            ..tostring(hasExplicitEnemyMarker(
+                                obj,enemyAttributes
+                            )))
+                        addLine("TAG MONSTER: "
+                            ..tostring(hasMonsterTag(obj)))
                         addLine("DENTRO DE Workspace.Monsters: "
                             ..tostring(isInsideMonstersFolder(obj)))
-                        addLine("STATE: "..tostring(signature.attributes.State))
+                        addLine("STATE: "
+                            ..tostring(signature.attributes.State))
                         addLine("PECAS: "..signature.parts)
                         addLine("ACESSORIOS: "..signature.accessories)
                         addLine("MALHAS: "..signature.meshes)
-                        addLine("HUMANOID: "..tostring(signature.humanoid))
+                        addLine("HUMANOID: "
+                            ..tostring(signature.humanoid))
                         addLine("ANIMATION CONTROLLER: "
                             ..tostring(signature.controller))
-                        addLine("POSICAO: "..tostring(signature.position))
+                        addLine("POSICAO: "
+                            ..tostring(signature.position))
 
                         if signature.health then
-                            addLine("VIDA: "..tostring(signature.health)
-                                .." / "..tostring(signature.maxHealth))
+                            addLine("VIDA: "
+                                ..tostring(signature.health)
+                                .." / "
+                                ..tostring(signature.maxHealth))
                         end
 
                         if previous then
                             addLine("NOME ANTERIOR: "..previous.name)
-                            addLine("PECAS ANTERIORES: "..previous.parts)
+                            addLine("PECAS ANTERIORES: "
+                                ..previous.parts)
                         end
 
                         if changed then
-                            addLine("ALERTA: ESTRUTURA OU NOME ALTERADO")
+                            addLine(
+                                "ALERTA: ESTRUTURA OU NOME ALTERADO"
+                            )
                         end
 
                         for key,value in pairs(signature.attributes) do
@@ -1169,37 +1668,66 @@ return(function()
                                 .." = "..tostring(value))
                         end
                     end
-                    if index % 500 == 0 then task.wait() end
+
+                    if index % 500 == 0 then
+                        task.wait()
+                    end
                 end
 
                 addLine("")
                 addLine("========== RESUMO ==========")
+                addLine("JOGADORES INIMIGOS: "..playerEnemies)
                 addLine("SUSPEITOS: "..suspects)
                 addLine("NPCS CANDIDATOS: "..#candidates)
-                addLine("INIMIGOS CONFIRMADOS PELA REGRA V2: "..enemies)
-                addLine("OUTROS CANDIDATOS: "..otherNPCs)
+                addLine("BOTS INIMIGOS: "..botEnemies)
+                addLine("OUTROS NPCS: "..otherNPCs)
+
                 addLine("")
-                addLine("REGRA INIMIGOS V2:")
-                addLine('Tag CollectionService "Monster", OU')
-                addLine('Workspace.Monsters + Humanoid + atributo State.')
-                addLine("Jogadores reais e suspeitos sao excluidos.")
+                addLine("========== REGRAS V16 ==========")
+                addLine("BOT INIMIGO:")
+                addLine('- Tag CollectionService "Monster";')
+                addLine("- OU Workspace.Monsters + Humanoid + State;")
+                addLine("- OU atributo/marcador explicito de inimigo.")
+                addLine("")
+                addLine("JOGADOR INIMIGO:")
+                addLine('- Player.role = "evil";')
+                addLine("- OU Character.evil = true.")
+                addLine("")
+                addLine("PISTAS AUXILIARES:")
+                addLine("- noeyes, vullabones, hatdrop e killerchance")
+                addLine("- sao registradas, mas nao confirmam inimigo.")
+                addLine("")
+                addLine("REGRAS DE SEGURANCA DA CLASSIFICACAO:")
+                addLine("- Nao usa nomes de jogadores como prova.")
+                addLine("- Nao presume que P1, P2 ou P3 seja inimigo.")
+                addLine("- Nao classifica jogador sem sinal confirmado.")
+                addLine("")
+                addLine("OBSERVACAO:")
+                addLine("Se o jogo nao replicar role ou evil,")
+                addLine("o scanner nao consegue confirmar o inimigo")
+                addLine("por esses indicadores.")
+                addLine("")
                 addLine("FIM DO SCAN.")
+
                 return table.concat(lines,"\n")
             end)
 
             if success then
                 report = result
+
                 if #report > 45000 then
                     report = string.sub(report,1,45000)
                         .."\n[RELATORIO LIMITADO]"
                 end
+
                 reportBox.Text = report
-                status.Text = "Scan V14 concluido!"
+                status.Text = "Scan V16 concluido!"
             else
                 report = "ERRO NO SCAN:\n"..tostring(result)
                 reportBox.Text = report
                 status.Text = "Erro no scanner"
             end
+
             scanning = false
         end)
     end
@@ -1211,12 +1739,14 @@ return(function()
         end
 
         local copied = false
+
         if type(setclipboard) == "function" then
             copied = safe(function()
                 setclipboard(report)
                 return true
             end,false)
         end
+
         if not copied and type(toclipboard) == "function" then
             copied = safe(function()
                 toclipboard(report)
@@ -1227,6 +1757,7 @@ return(function()
         if copied then
             status.Text = "Relatorio copiado!"
             copyButton.Text = "COPIADO!"
+
             task.delay(1.5,function()
                 if copyButton and copyButton.Parent then
                     copyButton.Text = "COPIAR RELATORIO"
@@ -1249,6 +1780,7 @@ return(function()
         if not info then return end
 
         info.enabled = not info.enabled
+
         local button = categoryButtons[key]
 
         if button then
@@ -1259,6 +1791,7 @@ return(function()
         for _,data in pairs(highlights) do
             if data.category == key and data.highlight then
                 data.highlight.Enabled = info.enabled
+
                 if data.billboard then
                     data.billboard.Enabled = info.enabled
                 end
@@ -1271,13 +1804,33 @@ return(function()
         if info.enabled then
             task.defer(function()
                 if not running then return end
+
+                if key == "PlayerEnemies" then
+                    for _,player in ipairs(Players:GetPlayers()) do
+                        if player ~= LocalPlayer
+                            and classifyPlayerEnemy(player)
+                            and player.Character then
+                            addHighlight(
+                                player.Character,
+                                "PlayerEnemies"
+                            )
+                        end
+                    end
+
+                    return
+                end
+
                 for _,obj in ipairs(Workspace:GetDescendants()) do
                     if not running then break end
+
                     if obj:IsA("Model") then
-                        if key == "Suspects" and classifySuspect(obj) then
+                        if key == "Suspects"
+                            and classifySuspect(obj) then
                             addHighlight(obj,"Suspects")
-                        elseif key == "Enemies" and classifyEnemy(obj) then
-                            addHighlight(obj,"Enemies")
+
+                        elseif key == "BotEnemies"
+                            and classifyBotEnemy(obj) then
+                            addHighlight(obj,"BotEnemies")
                         end
                     end
                 end
@@ -1312,14 +1865,18 @@ return(function()
             Lighting.OutdoorAmbient = Color3.fromRGB(180,180,195)
             Lighting.GlobalShadows = false
             Lighting.FogEnd = 100000
+
         elseif lightingBackup then
             for property,value in pairs(lightingBackup) do
-                pcall(function() Lighting[property] = value end)
+                pcall(function()
+                    Lighting[property] = value
+                end)
             end
         end
 
         lightButton.Text = "ILUMINAR CENARIO [9]: "
             ..(lightingEnabled and "LIGADO" or "DESLIGADO")
+
         status.Text = lightingEnabled
             and "Iluminacao ativada"
             or "Iluminacao original restaurada"
@@ -1327,21 +1884,28 @@ return(function()
 
     lightButton.Activated:Connect(toggleLighting)
 
-    -- NOCLIP: CORPO SEM COLISAO, PES MANTIDOS COMO APOIO
+    -- NOCLIP
 
     local function isFootPart(part)
         local name = lower(part.Name)
-        return name == "leftfoot" or name == "rightfoot"
-            or name == "left leg" or name == "right leg"
-            or name == "leftleg" or name == "rightleg"
+
+        return name == "leftfoot"
+            or name == "rightfoot"
+            or name == "left leg"
+            or name == "right leg"
+            or name == "leftleg"
+            or name == "rightleg"
     end
 
     local function restoreCollision()
         for part,oldValue in pairs(originalCollision) do
             if part and part.Parent then
-                safe(function() part.CanCollide = oldValue end)
+                safe(function()
+                    part.CanCollide = oldValue
+                end)
             end
         end
+
         table.clear(originalCollision)
     end
 
@@ -1363,6 +1927,7 @@ return(function()
 
     local function toggleNoclip()
         noclipEnabled = not noclipEnabled
+
         noclipButton.Text = "NOCLIP: "
             ..(noclipEnabled and "LIGADO" or "DESLIGADO")
 
@@ -1379,11 +1944,12 @@ return(function()
 
     noclipButton.Activated:Connect(toggleNoclip)
 
-    -- AURA: DETECCAO E INTERACAO
+    -- AURA
 
     local function getCharacterRoot()
         local character = LocalPlayer.Character
         if not character then return nil end
+
         return character:FindFirstChild("HumanoidRootPart")
             or character:FindFirstChild("UpperTorso")
             or character:FindFirstChild("Torso")
@@ -1391,20 +1957,30 @@ return(function()
 
     local function isInsideLift(root)
         if not root then return false,false end
+
         local map = Workspace:FindFirstChild("Map")
         local lift = map and map:FindFirstChild("Lift")
-        if not lift or not lift:IsA("Model") then return false,false end
+
+        if not lift or not lift:IsA("Model") then
+            return false,false
+        end
 
         local ok,cf,size = pcall(function()
             local boxCF,boxSize = lift:GetBoundingBox()
             return boxCF,boxSize
         end)
-        if not ok or not cf or not size then return false,false end
+
+        if not ok or not cf or not size then
+            return false,false
+        end
 
         local localPos = cf:PointToObjectSpace(root.Position)
-        local inside = math.abs(localPos.X) <= size.X/2
+
+        local inside =
+            math.abs(localPos.X) <= size.X/2
             and math.abs(localPos.Y) <= size.Y/2
             and math.abs(localPos.Z) <= size.Z/2
+
         return inside,true
     end
 
@@ -1412,8 +1988,13 @@ return(function()
         if not prompt or not prompt:IsA("ProximityPrompt") then
             return false
         end
-        if categoryForPrompt(prompt) == "Items" then return true end
+
+        if categoryForPrompt(prompt) == "Items" then
+            return true
+        end
+
         local candidate = candidateFrom(prompt.Parent)
+
         return candidate ~= nil
             and hasAttributeInParents(candidate,pickupAttributes)
     end
@@ -1422,34 +2003,45 @@ return(function()
         if not detector or not detector:IsA("ClickDetector") then
             return false
         end
+
         local candidate = candidateFrom(detector.Parent)
         if not candidate then return false end
+
         return candidate:IsA("Tool")
             or hasAttributeInParents(candidate,pickupAttributes)
     end
 
     local function withinAuraRange(inst,root)
-        if not inst or not inst.Parent or not root or isExcluded(inst) then
+        if not inst or not inst.Parent or not root
+            or isExcluded(inst) then
             return false
         end
+
         local part = rootPart(inst)
         if not part then return false end
+
         local distance = (part.Position-root.Position).Magnitude
+
         return distance <= auraRadius,distance
     end
 
     local function attemptPrompt(prompt,root)
         if not prompt.Enabled or not prompt.Parent
-            or auraInProgress[prompt] then return false end
+            or auraInProgress[prompt] then
+            return false
+        end
 
         local candidate = candidateFrom(prompt.Parent)
         if not candidate then return false end
+
         local inRange,distance = withinAuraRange(candidate,root)
+
         if not inRange or distance > prompt.MaxActivationDistance then
             return false
         end
 
         local now = os.clock()
+
         if auraLastAttempt[prompt]
             and now-auraLastAttempt[prompt] < 1.2 then
             return false
@@ -1459,6 +2051,7 @@ return(function()
         auraInProgress[prompt] = true
 
         local activated = false
+
         if type(fireproximityprompt) == "function" then
             activated = safe(function()
                 fireproximityprompt(prompt)
@@ -1469,11 +2062,15 @@ return(function()
         if not activated then
             activated = safe(function()
                 prompt:InputHoldBegin()
+
                 task.delay(math.max(0.1,prompt.HoldDuration),function()
                     if prompt and prompt.Parent then
-                        pcall(function() prompt:InputHoldEnd() end)
+                        pcall(function()
+                            prompt:InputHoldEnd()
+                        end)
                     end
                 end)
+
                 return true
             end,false)
         end
@@ -1481,21 +2078,27 @@ return(function()
         task.delay(0.8,function()
             auraInProgress[prompt] = nil
         end)
+
         return activated
     end
 
     local function attemptClick(detector,root)
         if not detector or not detector.Parent
-            or auraInProgress[detector] then return false end
+            or auraInProgress[detector] then
+            return false
+        end
 
         local candidate = candidateFrom(detector.Parent)
         if not candidate then return false end
+
         local inRange,distance = withinAuraRange(candidate,root)
+
         if not inRange or distance > detector.MaxActivationDistance then
             return false
         end
 
         local now = os.clock()
+
         if auraLastAttempt[detector]
             and now-auraLastAttempt[detector] < 1.2 then
             return false
@@ -1505,6 +2108,7 @@ return(function()
         auraInProgress[detector] = true
 
         local activated = false
+
         if type(fireclickdetector) == "function" then
             activated = safe(function()
                 fireclickdetector(detector)
@@ -1515,38 +2119,54 @@ return(function()
         task.delay(0.8,function()
             auraInProgress[detector] = nil
         end)
+
         return activated
     end
 
     local function scanAura()
         if not auraEnabled or not running then return end
+
         if auraRadius <= 0 then
             auraStatus.Text = "Ajuste o raio acima de zero."
             return
         end
 
         local root = getCharacterRoot()
+
         if not root then
             auraStatus.Text = "Aguardando personagem..."
             return
         end
 
         local insideLift = isInsideLift(root)
+
         if insideLift then
             auraStatus.Text = "Dentro do elevador: aura pausada 💗"
             return
         end
 
         local promptsFound,clicksFound,attempts = 0,0,0
+
         for _,inst in ipairs(Workspace:GetDescendants()) do
             if not auraEnabled or not running then break end
 
-            if inst:IsA("ProximityPrompt") and isPickupPrompt(inst) then
+            if inst:IsA("ProximityPrompt")
+                and isPickupPrompt(inst) then
+
                 promptsFound += 1
-                if attemptPrompt(inst,root) then attempts += 1 end
-            elseif inst:IsA("ClickDetector") and isPickupClick(inst) then
+
+                if attemptPrompt(inst,root) then
+                    attempts += 1
+                end
+
+            elseif inst:IsA("ClickDetector")
+                and isPickupClick(inst) then
+
                 clicksFound += 1
-                if attemptClick(inst,root) then attempts += 1 end
+
+                if attemptClick(inst,root) then
+                    attempts += 1
+                end
             end
         end
 
@@ -1557,8 +2177,10 @@ return(function()
 
     local function toggleAura()
         auraEnabled = not auraEnabled
+
         auraButton.Text = "AURA DE COLETA: "
             ..(auraEnabled and "LIGADA" or "DESLIGADA")
+
         auraButton.BackgroundColor3 = auraEnabled
             and Color3.fromRGB(150,235,175)
             or Color3.fromRGB(190,235,195)
@@ -1566,6 +2188,7 @@ return(function()
         auraStatus.Text = auraEnabled
             and "Procurando itens dentro do raio..."
             or "Aura desligada."
+
         status.Text = auraEnabled
             and "Aura de coleta ativada"
             or "Aura de coleta desativada"
@@ -1577,11 +2200,13 @@ return(function()
         while running and gui.Parent do
             if auraEnabled then
                 local ok,err = pcall(scanAura)
+
                 if not ok and auraStatus then
                     auraStatus.Text = "Erro na aura: "
                         ..string.sub(tostring(err),1,75)
                 end
             end
+
             task.wait(auraInterval)
         end
     end)
@@ -1589,14 +2214,29 @@ return(function()
     -- TECLAS
 
     local keyActions = {
-        [Enum.KeyCode.One]="Doors",[Enum.KeyCode.KeypadOne]="Doors",
-        [Enum.KeyCode.Two]="Hide",[Enum.KeyCode.KeypadTwo]="Hide",
-        [Enum.KeyCode.Three]="Buy",[Enum.KeyCode.KeypadThree]="Buy",
-        [Enum.KeyCode.Four]="Down",[Enum.KeyCode.KeypadFour]="Down",
-        [Enum.KeyCode.Five]="Items",[Enum.KeyCode.KeypadFive]="Items",
-        [Enum.KeyCode.Six]="Enemies",[Enum.KeyCode.KeypadSix]="Enemies",
-        [Enum.KeyCode.Seven]="Suspects",[Enum.KeyCode.KeypadSeven]="Suspects",
-        [Enum.KeyCode.Eight]="Players",[Enum.KeyCode.KeypadEight]="Players",
+        [Enum.KeyCode.One]="Doors",
+        [Enum.KeyCode.KeypadOne]="Doors",
+
+        [Enum.KeyCode.Two]="Hide",
+        [Enum.KeyCode.KeypadTwo]="Hide",
+
+        [Enum.KeyCode.Three]="Buy",
+        [Enum.KeyCode.KeypadThree]="Buy",
+
+        [Enum.KeyCode.Four]="Down",
+        [Enum.KeyCode.KeypadFour]="Down",
+
+        [Enum.KeyCode.Five]="Items",
+        [Enum.KeyCode.KeypadFive]="Items",
+
+        [Enum.KeyCode.Six]="BotEnemies",
+        [Enum.KeyCode.KeypadSix]="BotEnemies",
+
+        [Enum.KeyCode.Seven]="Suspects",
+        [Enum.KeyCode.KeypadSeven]="Suspects",
+
+        [Enum.KeyCode.Eight]="Players",
+        [Enum.KeyCode.KeypadEight]="Players",
     }
 
     UserInputService.InputBegan:Connect(function(input,gameProcessed)
@@ -1605,6 +2245,7 @@ return(function()
         end
 
         local category = keyActions[input.KeyCode]
+
         if category then
             toggleCategory(category)
             return
@@ -1612,9 +2253,12 @@ return(function()
 
         if input.KeyCode == Enum.KeyCode.Nine
             or input.KeyCode == Enum.KeyCode.KeypadNine then
+
             toggleLighting()
+
         elseif input.KeyCode == Enum.KeyCode.Zero
             or input.KeyCode == Enum.KeyCode.KeypadZero then
+
             runScanner()
         end
     end)
@@ -1623,11 +2267,16 @@ return(function()
 
     local function refreshESP()
         if refreshBusy or not running then return end
+
         refreshBusy = true
 
         task.spawn(function()
             local seen = {}
-            local totalCount,enemyCount,suspectCount = 0,0,0
+
+            local totalCount = 0
+            local botEnemyCount = 0
+            local suspectCount = 0
+            local playerEnemyCount = 0
 
             local ok,err = pcall(function()
                 local all = Workspace:GetDescendants()
@@ -1638,9 +2287,12 @@ return(function()
 
                     if inst:IsA("ProximityPrompt") then
                         local cat = categoryForPrompt(inst)
+
                         if cat then
                             local candidate = candidateFrom(inst.Parent)
-                            if candidate and not isExcluded(candidate)
+
+                            if candidate
+                                and not isExcluded(candidate)
                                 and not seen[candidate] then
                                 seen[candidate] = cat
                             end
@@ -1651,34 +2303,50 @@ return(function()
                         if classifySuspect(inst) then
                             seen[inst] = "Suspects"
                             suspectCount += 1
-                        elseif classifyEnemy(inst) then
-                            seen[inst] = "Enemies"
-                            enemyCount += 1
+
+                        elseif classifyBotEnemy(inst) then
+                            seen[inst] = "BotEnemies"
+                            botEnemyCount += 1
                             recordModel(inst)
                         end
                     end
 
-                    if inst:IsA("Tool") and not isExcluded(inst)
+                    if inst:IsA("Tool")
+                        and not isExcluded(inst)
                         and not seen[inst] then
                         seen[inst] = "Items"
                     end
 
                     if hasAttributeInParents(inst,pickupAttributes)
-                        and (inst:IsA("Model") or inst:IsA("BasePart")
-                        or inst:IsA("Tool")) then
+                        and (
+                            inst:IsA("Model")
+                            or inst:IsA("BasePart")
+                            or inst:IsA("Tool")
+                        ) then
+
                         if not isExcluded(inst) and not seen[inst] then
                             seen[inst] = "Items"
                         end
                     end
 
-                    if index % 350 == 0 then task.wait() end
+                    if index % 350 == 0 then
+                        task.wait()
+                    end
                 end
 
                 for _,plr in ipairs(Players:GetPlayers()) do
                     if plr ~= LocalPlayer then
                         local character = plr.Character
+
                         if character and character.Parent then
-                            seen[character] = "Players"
+                            local indicator = getPlayerEnemyIndicator(plr)
+
+                            if indicator then
+                                seen[character] = "PlayerEnemies"
+                                playerEnemyCount += 1
+                            else
+                                seen[character] = "Players"
+                            end
                         end
                     end
                 end
@@ -1686,7 +2354,9 @@ return(function()
 
             if ok then
                 for inst,cat in pairs(seen) do
-                    if categories[cat] then addHighlight(inst,cat) end
+                    if categories[cat] then
+                        addHighlight(inst,cat)
+                    end
                 end
 
                 for inst in pairs(highlights) do
@@ -1695,8 +2365,11 @@ return(function()
                     end
                 end
 
-                if categories.Enemies.enabled then
-                    status.Text = "Inimigos V2: "..enemyCount
+                if categories.BotEnemies.enabled
+                    or categories.PlayerEnemies.enabled then
+
+                    status.Text = "Bots: "..botEnemyCount
+                        .." • Jogadores inimigos: "..playerEnemyCount
                         .." • Suspeitos: "..suspectCount
                 else
                     status.Text = "Monitoramento ativo • "
@@ -1718,20 +2391,27 @@ return(function()
         end
     end)
 
-    -- NOVOS OBJETOS: PROMPTS E MODELOS
+    -- NOVOS OBJETOS
 
     local function inspectNewModel(obj)
-        if not running or not obj or not obj.Parent then return end
-        if not obj:IsA("Model") then return end
+        if not running or not obj or not obj.Parent then
+            return
+        end
+
+        if not obj:IsA("Model") then
+            return
+        end
 
         if classifySuspect(obj) then
             if categories.Suspects.enabled then
                 addHighlight(obj,"Suspects")
             end
-        elseif classifyEnemy(obj) then
+
+        elseif classifyBotEnemy(obj) then
             recordModel(obj)
-            if categories.Enemies.enabled then
-                addHighlight(obj,"Enemies")
+
+            if categories.BotEnemies.enabled then
+                addHighlight(obj,"BotEnemies")
             end
         end
     end
@@ -1743,6 +2423,7 @@ return(function()
                     applyInstantPrompt(obj)
                 end
             end)
+
         elseif obj:IsA("Model") then
             task.defer(function()
                 inspectNewModel(obj)
@@ -1750,37 +2431,116 @@ return(function()
         end
     end)
 
-    CollectionService:GetInstanceAddedSignal("Monster"):Connect(function(obj)
-        task.defer(function()
-            if obj:IsA("Model") then
-                inspectNewModel(obj)
-            elseif obj.Parent then
-                local model = obj:FindFirstAncestorOfClass("Model")
-                if model then inspectNewModel(model) end
-            end
-        end)
-    end)
+    CollectionService:GetInstanceAddedSignal("Monster"):Connect(
+        function(obj)
+            task.defer(function()
+                if obj:IsA("Model") then
+                    inspectNewModel(obj)
 
-    CollectionService:GetInstanceRemovedSignal("Monster"):Connect(function(obj)
-        task.defer(function()
-            if obj:IsA("Model") then
-                if highlights[obj] and highlights[obj].category == "Enemies"
-                    and not classifyEnemy(obj) then
+                elseif obj.Parent then
+                    local model = obj:FindFirstAncestorOfClass("Model")
+
+                    if model then
+                        inspectNewModel(model)
+                    end
+                end
+            end)
+        end
+    )
+
+    CollectionService:GetInstanceRemovedSignal("Monster"):Connect(
+        function(obj)
+            task.defer(function()
+                if obj:IsA("Model")
+                    and highlights[obj]
+                    and highlights[obj].category == "BotEnemies"
+                    and not classifyBotEnemy(obj) then
+
                     removeHighlight(obj)
+                end
+            end)
+        end
+    )
+
+    -- JOGADORES QUE ENTRAM, RENASCEM OU MUDAM DE ATRIBUTO
+
+    local function inspectPlayer(player)
+        if not player or player == LocalPlayer then return end
+
+        task.defer(function()
+            if not running then return end
+
+            local character = player.Character
+            if not character or not character.Parent then return end
+
+            local indicator = getPlayerEnemyIndicator(player)
+
+            if indicator then
+                if categories.PlayerEnemies.enabled then
+                    addHighlight(character,"PlayerEnemies")
+                elseif categories.Players.enabled then
+                    addHighlight(character,"Players")
+                else
+                    removeHighlight(character)
+                end
+            else
+                if categories.Players.enabled then
+                    addHighlight(character,"Players")
+                else
+                    removeHighlight(character)
                 end
             end
         end)
+    end
+
+    local function watchPlayerCharacter(player,character)
+        if not character then return end
+
+        character:GetAttributeChangedSignal("evil"):Connect(function()
+            inspectPlayer(player)
+        end)
+
+        task.delay(0.3,function()
+            if running then
+                inspectPlayer(player)
+            end
+        end)
+    end
+
+    local function watchPlayer(player)
+        if not player or player == LocalPlayer then return end
+
+        player:GetAttributeChangedSignal("role"):Connect(function()
+            inspectPlayer(player)
+        end)
+
+        player.CharacterAdded:Connect(function(character)
+            watchPlayerCharacter(player,character)
+        end)
+
+        if player.Character then
+            watchPlayerCharacter(player,player.Character)
+        end
+    end
+
+    Players.PlayerAdded:Connect(function(player)
+        watchPlayer(player)
     end)
 
-    -- SE A PASTA MONSTERS SURGIR DEPOIS, O REFRESH PERIODICO
-    -- TAMBEM A ENCONTRARA SEM PRECISAR REINICIAR O HUB.
+    for _,player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            watchPlayer(player)
+        end
+    end
 
     -- RENASCER
 
     LocalPlayer.CharacterAdded:Connect(function(character)
         restoreCollision()
+
         task.wait(0.5)
         applySpeed()
+
         if noclipEnabled then
             task.wait(0.2)
             applyNoclip(character)
@@ -1791,23 +2551,37 @@ return(function()
 
     RunService.Stepped:Connect(function()
         if not running or not noclipEnabled then return end
+
         local character = LocalPlayer.Character
+
         if not character then
             restoreCollision()
             return
         end
+
         applyNoclip(character)
     end)
 
-    -- ATUALIZAR DISTANCIA / STATE DOS INIMIGOS
+    -- ATUALIZAR DISTANCIA / STATE DOS BOTS E JOGADORES
 
     task.spawn(function()
         while running and gui.Parent do
             for inst,data in pairs(highlights) do
-                if data.category == "Enemies" and inst.Parent then
+                if data.category == "BotEnemies" and inst.Parent then
                     updateEnemyLabel(data,inst)
+
+                elseif data.category == "PlayerEnemies"
+                    and inst.Parent then
+
+                    local player = getPlayerFromModel(inst)
+
+                    if player then
+                        data.label.Text =
+                            getPlayerEnemyLabelText(player)
+                    end
                 end
             end
+
             task.wait(0.35)
         end
     end)
@@ -1828,14 +2602,16 @@ return(function()
 
         if lightingEnabled and lightingBackup then
             for property,value in pairs(lightingBackup) do
-                pcall(function() Lighting[property] = value end)
+                pcall(function()
+                    Lighting[property] = value
+                end)
             end
         end
 
         restoreCollision()
     end)
 
-    status.Text = "HUB PRONTO! PRINCESINHAW V14 💗"
+    status.Text = "HUB PRONTO! PRINCESINHAW V16 💗"
 
     return
 end)()
